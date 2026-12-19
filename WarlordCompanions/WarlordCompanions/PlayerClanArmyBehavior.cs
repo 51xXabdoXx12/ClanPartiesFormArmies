@@ -317,6 +317,27 @@ namespace ClanArmiesDeployed
                 ModLogger.LogError("EnsureCorrectArmyLeader", e);
             }
         }
+
+        // True when the mod's army exists, is active, and finished gathering —
+        // the gate used before an order push so the leader never marches off
+        // while invited parties are still travelling to it.
+        private bool ArmyCanActNow()
+        {
+            if (_clanArmy == null || _clanArmy.LeaderParty == null || !_clanArmy.LeaderParty.IsActive)
+                return false;
+            if (_armyWaitDays < Settings.GatherWaitDays)
+            {
+                bool allGathered = _invitedPartiesPending.Count == 0 ||
+                    _invitedPartiesPending.All(p =>
+                        p == null ||
+                        !p.IsActive ||
+                        p.Army != _clanArmy ||
+                        (_clanArmy.LeaderParty != null &&
+                         p.Position.Distance(_clanArmy.LeaderParty.Position) < 2f));
+                if (!allGathered) return false;
+            }
+            return true;
+        }
         private void OnHourlyTick()
         {
             var playerClan = Clan.PlayerClan;
@@ -394,6 +415,16 @@ namespace ClanArmiesDeployed
                         }
                     }
                 }
+                // Re-evaluate orders hourly: a target can die mid-day (the city
+                // falls, an army disperses) and waiting for the next daily tick
+                // left the army standing idle for up to 24 game-hours.
+                // CanIssueOrder's backoff already prevents order spam.
+                if (_clanArmy != null && _clanArmy.LeaderParty != null && _clanArmy.LeaderParty.IsActive
+                    && ArmyCanActNow())
+                {
+                    PushArmyToAction();
+                }
+
             }
             catch (Exception e)
             {
@@ -1887,64 +1918,6 @@ namespace ClanArmiesDeployed
                     }
                 }
 
-                // ── 2. JOIN A NEARBY ARMY FIELD BATTLE ───────────────────────────────────
-                var nearbyArmyBattle = _cachedOwnParties
-                    .Where(p => p != null &&
-                        p.IsActive &&
-                        p.IsLordParty &&
-                        p.IsBandit == false &&
-                        p.MapFaction == warFaction &&
-                        p != leaderParty &&
-                        p.MapEvent != null &&
-                        p.MapEvent.IsFieldBattle &&
-                        p.MapEvent.InvolvedParties.Any(ep =>
-                            ep != null &&
-                            ep.MobileParty != null &&
-                            ep.MobileParty.Army != null &&
-                            FactionManager.IsAtWarAgainstFaction(warFaction, ep.MobileParty.MapFaction)) &&
-                        p.Position.Distance(leaderParty.Position) < 60f)
-                    .OrderBy(p => p.Position.Distance(leaderParty.Position))
-                    .FirstOrDefault(p =>
-                    {
-                        var enemyArmy = p.MapEvent.InvolvedParties
-                            .Where(ep => ep != null && ep.MobileParty != null && ep.MobileParty.Army != null &&
-                                FactionManager.IsAtWarAgainstFaction(warFaction, ep.MobileParty.MapFaction)
-                                )
-                            .Select(ep => ep.MobileParty.Army)
-                            .FirstOrDefault();
-
-                        if (enemyArmy == null) return false;
-
-                        float alliedCombinedScore = armyScore + ArmyStrength(p.Army);
-                        float enemyScore = ArmyStrength(enemyArmy);
-
-                        return alliedCombinedScore >= enemyScore * 2.0f;
-                    });
-
-                // ← ADDED: actually use the result
-                if (nearbyArmyBattle != null && nearbyArmyBattle.MapEvent != null)
-                {
-                    var enemyArmy = nearbyArmyBattle.MapEvent.InvolvedParties
-                        .Where(ep => ep != null && ep.MobileParty != null && ep.MobileParty.Army != null &&
-                            FactionManager.IsAtWarAgainstFaction(warFaction, ep.MobileParty.MapFaction))
-                        .Select(ep => ep.MobileParty.Army)
-                        .FirstOrDefault();
-
-                    if (enemyArmy != null && enemyArmy.LeaderParty != null)
-                    {
-                        if (GetNavType(leaderParty) == MobileParty.NavigationType.Naval
-                        && !EnsureAtPortBeforeSailing(leaderParty, warFaction)) return;   // ← هنا
-                        OrderEngage(
-                            leaderParty,
-                            enemyArmy.LeaderParty,
-                            GetNavType(leaderParty),
-                            true);
-                        return;
-                    }
-                }
-
-
-
                 // ── 3. JOIN A NEARBY FRIENDLY SIEGE ──────────────────────────────────────
                 var nearbyFriendlySiege = _cachedOwnParties
                     .Where(p => p != null &&
@@ -2112,6 +2085,64 @@ namespace ClanArmiesDeployed
                     var siegeTarget = friendlyBesiegingArmy.LeaderParty.BesiegerCamp.SiegeEvent.BesiegedSettlement;
                     OrderBesiege(leaderParty, siegeTarget, GetNavType(leaderParty), true);
                     return;
+                }
+
+
+
+                // ── 2. JOIN A NEARBY ARMY FIELD BATTLE ───────────────────────────────────
+                var nearbyArmyBattle = _cachedOwnParties
+                    .Where(p => p != null &&
+                        p.IsActive &&
+                        p.IsLordParty &&
+                        p.IsBandit == false &&
+                        p.MapFaction == warFaction &&
+                        p != leaderParty &&
+                        p.MapEvent != null &&
+                        p.MapEvent.IsFieldBattle &&
+                        p.MapEvent.InvolvedParties.Any(ep =>
+                            ep != null &&
+                            ep.MobileParty != null &&
+                            ep.MobileParty.Army != null &&
+                            FactionManager.IsAtWarAgainstFaction(warFaction, ep.MobileParty.MapFaction)) &&
+                        p.Position.Distance(leaderParty.Position) < 60f)
+                    .OrderBy(p => p.Position.Distance(leaderParty.Position))
+                    .FirstOrDefault(p =>
+                    {
+                        var enemyArmy = p.MapEvent.InvolvedParties
+                            .Where(ep => ep != null && ep.MobileParty != null && ep.MobileParty.Army != null &&
+                                FactionManager.IsAtWarAgainstFaction(warFaction, ep.MobileParty.MapFaction)
+                                )
+                            .Select(ep => ep.MobileParty.Army)
+                            .FirstOrDefault();
+
+                        if (enemyArmy == null) return false;
+
+                        float alliedCombinedScore = armyScore + ArmyStrength(p.Army);
+                        float enemyScore = ArmyStrength(enemyArmy);
+
+                        return alliedCombinedScore >= enemyScore * 2.0f;
+                    });
+
+                // ← ADDED: actually use the result
+                if (nearbyArmyBattle != null && nearbyArmyBattle.MapEvent != null)
+                {
+                    var enemyArmy = nearbyArmyBattle.MapEvent.InvolvedParties
+                        .Where(ep => ep != null && ep.MobileParty != null && ep.MobileParty.Army != null &&
+                            FactionManager.IsAtWarAgainstFaction(warFaction, ep.MobileParty.MapFaction))
+                        .Select(ep => ep.MobileParty.Army)
+                        .FirstOrDefault();
+
+                    if (enemyArmy != null && enemyArmy.LeaderParty != null)
+                    {
+                        if (GetNavType(leaderParty) == MobileParty.NavigationType.Naval
+                        && !EnsureAtPortBeforeSailing(leaderParty, warFaction)) return;   // ← هنا
+                        OrderEngage(
+                            leaderParty,
+                            enemyArmy.LeaderParty,
+                            GetNavType(leaderParty),
+                            true);
+                        return;
+                    }
                 }
 
 
