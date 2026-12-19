@@ -1491,6 +1491,23 @@ namespace ClanArmiesDeployed
             _lastIssueAny[p] = now;
         }
 
+        // True when the §4 section (besiege the nearest weak enemy fortification)
+        // has a valid candidate right now — same rules as the section itself, used
+        // to decide that a siege must interrupt a committed chase.
+        private bool HasBesiegeableTarget(MobileParty leader, IFaction warFaction)
+        {
+            if (_clanArmy == null || leader == null) return false;
+            if (_clanArmy.Parties.Count <= 1) return false;   // §4's lone-leader rule
+            float armyScore = ArmyStrength(_clanArmy);
+            return Settlement.All.Any(s => s != null &&
+                s.IsFortification &&
+                !s.IsHideout &&
+                s.MapFaction != null &&
+                FactionManager.IsAtWarAgainstFaction(warFaction, s.MapFaction) &&
+                !s.IsUnderSiege &&
+                armyScore >= SettlementStrength(s) * Settings.SiegeStrengthRatio);
+        }
+
         // القائد عنده أمر ساري يجب عدم إعادة التخطيط فوقه؟ (يُستعمل في PushArmyToAction)
         // يرجع true فقط إذا: الأمر ما زال صالحاً + اللعبة تؤكد أن القائد ينفذه + ليس عالقاً.
         private bool HasCommittedOrder(MobileParty leader, IFaction warFaction)
@@ -1537,6 +1554,14 @@ namespace ClanArmiesDeployed
                     rec.LastDistAt = now;
                     if (stuck) return false;   // عالق: اسمح بإعادة التخطيط
                 }
+            }
+            // "Besiege beats chase": while committed to an Engage order, a valid
+            // siege target always wins — drop the commit so the sections below
+            // (relief → join siege → own siege) re-plan on this same tick.
+            if (rec.Behavior == AiBehavior.EngageParty && HasBesiegeableTarget(leader, warFaction))
+            {
+                _lastOrders.Remove(leader);
+                return false;
             }
             return true;
         }
