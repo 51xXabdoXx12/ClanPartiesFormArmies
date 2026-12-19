@@ -142,6 +142,9 @@ namespace ClanArmiesDeployed
             store.SyncData("pca_invitedPartiesPending", ref _invitedPartiesPending);
             int restPhaseInt = (int)_restPhase;
             store.SyncData("pca_restPhase", ref restPhaseInt);
+            // The enum was converted to int for storage — write it back on load, or
+            // every save made mid-rest silently cancels the rest on the next load.
+            if (!store.IsSaving) _restPhase = (RestPhase)restPhaseInt;
             store.SyncData("pca_restSettlement", ref _restSettlement);
             store.SyncData("pca_restStartHours", ref _restStartHours);
             store.SyncData("pca_lastRestEndHours", ref _lastRestEndHours);
@@ -175,6 +178,14 @@ namespace ClanArmiesDeployed
                 {
                     _clanArmy = null;
                 }
+            }
+
+            if (!store.IsSaving)
+            {
+                // The target-pick inquiry cannot survive save/load — drop the flag so
+                // the army does not idle up to 24 game-hours waiting for a window
+                // that no longer exists.
+                _awaitingManualTargets = false;
             }
 
             if (!store.IsSaving && _clanArmy == null)
@@ -426,8 +437,14 @@ namespace ClanArmiesDeployed
                 // is still running — keep it for the remaining wars.
                 var peaceWith = f1 == kingdom ? f2 : f1;
                 bool stillAtWar = Kingdom.All.Any(k =>
-                    k != kingdom && k != peaceWith &&
-                    FactionManager.IsAtWarAgainstFaction(kingdom, k));
+                        k != kingdom && k != peaceWith &&
+                        FactionManager.IsAtWarAgainstFaction(kingdom, k))
+                    // Independent clans (rebellions, landless factions) are not
+                    // kingdoms — peace with the last kingdom must not disband an
+                    // army that is still fighting them.
+                    || Clan.All.Any(c =>
+                        c != null && c.Kingdom == null && c != peaceWith &&
+                        FactionManager.IsAtWarAgainstFaction(kingdom, c));
                 if (stillAtWar) return;
 
                 if (IsPlayerInArmy())
@@ -875,12 +892,6 @@ namespace ClanArmiesDeployed
                     .OrderBy(s => DistanceFromReference(s))
                     .ToList();
 
-                int droppedCount = remaining.Count - refreshedRemaining.Count;
-                if (droppedCount > 0)
-                {
-
-                }
-
                 remaining = refreshedRemaining;
 
                 if (remaining.Count <= 1)
@@ -1060,7 +1071,6 @@ namespace ClanArmiesDeployed
         private readonly List<Settlement> _cachedEnemySettlements = new List<Settlement>();
         private readonly List<Settlement> _cachedNaturalSettlements = new List<Settlement>();
 
-        private IFaction _cachedForFaction;
 
 
         private readonly List<MobileParty> _cachedOwnParties = new List<MobileParty>();           // تابعة لمملكتنا
@@ -1074,7 +1084,6 @@ namespace ClanArmiesDeployed
             _cachedEnemySettlements.Clear();
             _cachedOwnSettlements.Clear();
             _cachedFriendlySettlements.Clear();
-            _cachedForFaction = warFaction;
             if (warFaction == null) return;
 
             foreach (var p in MobileParty.All)
@@ -1305,12 +1314,6 @@ namespace ClanArmiesDeployed
         private int _budgetHour = -1;
         private int _budgetUsed = 0;
 
-        private IFaction GetWarFactionNow()
-        {
-            var c = Clan.PlayerClan;
-            return c?.Kingdom != null ? (IFaction)c.Kingdom : c;
-        }
-
         private static double MaxOrderAgeHours(AiBehavior b)
         {
             switch (b)
@@ -1357,7 +1360,15 @@ namespace ClanArmiesDeployed
             if (p == null || !p.IsActive || target == null) return false;
 
             var t = target as MobileParty;
-            if (t != null) return t.IsActive && t.CurrentSettlement == null;
+            if (t != null)
+            {
+                if (!t.IsActive || t.CurrentSettlement != null) return false;
+                // Must still be an enemy: after peace the committed-order check would
+                // otherwise keep the army chasing a now-friendly party until the
+                // engage order ages out.
+                return t.MapFaction != null &&
+                    FactionManager.IsAtWarAgainstFaction(warFaction, t.MapFaction);
+            }
 
             var s = target as Settlement;
             if (s == null || s.MapFaction == null) return false;
@@ -2645,7 +2656,10 @@ namespace ClanArmiesDeployed
                     && p.LeaderHero.Clan != null
                     && p.LeaderHero.Clan.Kingdom == kingdom
                     && p.LeaderHero != Hero.MainHero
-                    && p.LeaderHero.Clan != kingdom.RulingClan
+                    // Exclude the ruler's own clan — unless it IS the player's clan,
+                    // otherwise AllowOwnClanPartiesToJoin never applies to a ruler
+                    // player and a single-clan kingdom can never form an army at all.
+                    && (p.LeaderHero.Clan != kingdom.RulingClan || p.LeaderHero.Clan == playerClan)
                     && !p.IsMainParty
                     && p.MemberRoster.TotalManCount >= Settings.MinPartySizeToJoin
                     && p.Army == null
@@ -2793,9 +2807,20 @@ namespace ClanArmiesDeployed
                 {
                     if (Settings.ConfirmArmyCreation)
                     {
-                        if (_confirmationPending) return;
+                        if (_confirmationPending)
+                        {
+                            // Safety: if the inquiry was replaced by another popup
+                            // without invoking our callbacks, unblock after 6 game-hours
+                            // — otherwise _confirmationPending stays true forever and no
+                            // army prompt can ever show again. Time is paused while the
+                            // prompt is open, so this only advances once time flows.
+                            if (CampaignTime.Now.ToHours - _pendingPromptStartHours <= 6.0) return;
+                            _confirmationPending = false;
+                            ResumeTimeAfterArmyPrompt();
+                        }
 
                         _confirmationPending = true;
+                        _pendingPromptStartHours = CampaignTime.Now.ToHours;
                         _shouldRetryArmy = false;
 
                         // ← Flavor messages only (button labels are now fixed —
@@ -3065,6 +3090,8 @@ namespace ClanArmiesDeployed
 
         [NonSerialized]
         private bool _confirmationPending = false;
+        [NonSerialized]
+        private double _pendingPromptStartHours = 0;
 
         private int CountAvailableKingdomParties(Kingdom kingdom, Clan playerClan, MobileParty leaderParty)
         {
