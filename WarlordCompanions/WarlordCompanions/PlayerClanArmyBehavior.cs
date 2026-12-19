@@ -33,6 +33,35 @@ namespace ClanArmiesDeployed
         private int _dayCounter = 0;
         internal bool _armyDeployed = false;
         private Army _clanArmy = null;
+
+        // ---- Mod settings (MCM) with a safe fallback when the settings provider is not ready ----
+        private static ClanPartiesFormArmySettings _fallbackSettings;
+
+        private static ClanPartiesFormArmySettings Settings
+        {
+            get
+            {
+                var instance = ClanPartiesFormArmySettings.Instance;
+                if (instance != null) return instance;
+                if (_fallbackSettings == null) _fallbackSettings = new ClanPartiesFormArmySettings();
+                return _fallbackSettings;
+            }
+        }
+
+        // Every mod message goes through here so the "Show army status messages"
+        // setting can switch them all off in one place.
+        private static void ShowModMessage(TextObject message)
+        {
+            try
+            {
+                if (!Settings.ShowNotifications) return;
+                InformationManager.DisplayMessage(new InformationMessage(
+                    message.ToString(),
+                    TaleWorlds.Library.Color.FromUint(0xFFD700FF)));
+            }
+            catch { /* messaging must never crash the game */ }
+        }
+
         public override void RegisterEvents()
         {
             CampaignEvents.DailyTickEvent.AddNonSerializedListener(this, OnDailyTick);
@@ -482,7 +511,7 @@ namespace ClanArmiesDeployed
                 if (_warJustDeclared)
                 {
                     _warDelayCounter++;
-                    if (_warDelayCounter >= 1)  // After 1 day
+                    if (_warDelayCounter >= Settings.WarDelayDays)  // after the configured delay (0 = deploy at the next daily tick)
                     {
                         _warJustDeclared = false;
                         _warDelayCounter = 0;
@@ -507,7 +536,7 @@ namespace ClanArmiesDeployed
                 if (_createArmyRetryCooldownDays > 0) _createArmyRetryCooldownDays--; // ← NEW
                 if (_clanArmy != null)
                 {
-                    if (_armyWaitDays < 3)
+                    if (_armyWaitDays < Settings.GatherWaitDays)
                     {
                         bool allGathered = _invitedPartiesPending.Count > 0 &&
                             _invitedPartiesPending.All(p =>
@@ -715,15 +744,13 @@ namespace ClanArmiesDeployed
                         s.MapFaction != null &&
                         FactionManager.IsAtWarAgainstFaction(warFaction, s.MapFaction) &&
                         !s.IsUnderSiege &&
-                        armyScore >= SettlementStrength(s) * 3.0f)
+                        armyScore >= SettlementStrength(s) * Settings.SiegeStrengthRatio)
                     .OrderBy(s => s.Position.DistanceSquared(leaderParty.Position))
                     .ToList();
 
                 if (candidates.Count == 0)
                 {
-                    InformationManager.DisplayMessage(new InformationMessage(
-                        new TextObject("{=CLANARMY_MSG_NO_REACH}No enemy settlements are within the army's reach yet — it will pick a target once it can.").ToString(),
-                        TaleWorlds.Library.Color.FromUint(0xFFD700FF)));
+                    ShowModMessage(new TextObject("{=CLANARMY_MSG_NO_REACH}No enemy settlements are within the army's reach yet — it will pick a target once it can."));
                     onComplete?.Invoke();
                     return;
                 }
@@ -824,7 +851,7 @@ namespace ClanArmiesDeployed
                         s.MapFaction != null &&
                         FactionManager.IsAtWarAgainstFaction(warFaction, s.MapFaction) &&
                         !s.IsUnderSiege &&
-                        armyScore >= SettlementStrength(s) * 3.0f)
+                        armyScore >= SettlementStrength(s) * Settings.SiegeStrengthRatio)
                     .OrderBy(s => DistanceFromReference(s))
                     .ToList();
 
@@ -893,10 +920,7 @@ namespace ClanArmiesDeployed
             {
                 _playerChosenSiegeTargets = chosen;
                 var names = string.Join(" → ", chosen.Select(s => s.Name.ToString()));
-                InformationManager.DisplayMessage(new InformationMessage(
-                    new TextObject("{=CLANARMY_MSG_ORDERS_PRIORITY}Orders given — priority: {NAMES}")
-                    .SetTextVariable("NAMES", names).ToString(),
-                    TaleWorlds.Library.Color.FromUint(0xFFD700FF)));
+                ShowModMessage(new TextObject("{=CLANARMY_MSG_ORDERS_PRIORITY}Orders given — priority: {NAMES}").SetTextVariable("NAMES", names));
             }
             onComplete?.Invoke();
         }
@@ -927,9 +951,7 @@ namespace ClanArmiesDeployed
 
             if (_playerChosenSiegeTargets == null || _playerChosenSiegeTargets.Count == 0)
             {
-                InformationManager.DisplayMessage(new InformationMessage(
-                    new TextObject("{=CLANARMY_MSG_NO_TARGETS}No targets chosen — the army will choose its own targets.").ToString(),
-                    TaleWorlds.Library.Color.FromUint(0xFFD700FF)));
+                ShowModMessage(new TextObject("{=CLANARMY_MSG_NO_TARGETS}No targets chosen — the army will choose its own targets."));
             }
         }
         private MobileParty.NavigationType GetNavTypeFor(MobileParty leader, Settlement target, IFaction warFaction)
@@ -1943,7 +1965,7 @@ namespace ClanArmiesDeployed
                             s.MapFaction != null &&
                             FactionManager.IsAtWarAgainstFaction(warFaction, s.MapFaction) &&
                             !s.IsUnderSiege &&
-                            armyScore >= SettlementStrength(s) * 3.0f)
+                            armyScore >= SettlementStrength(s) * Settings.SiegeStrengthRatio)
                         .OrderByDescending(s => GetSettlementValueScore(s, leaderParty, warFaction))
                         .FirstOrDefault();
 
@@ -1958,15 +1980,14 @@ namespace ClanArmiesDeployed
                 }
 
                 // ── 4.4 ضعيف جداً للحصار → راحة وعلاج، أو تفكيك لو الراحة ما نفعت ──
-                if (!isSoloLeader && _playerChosenSiegeTargets.Count == 0 &&
+                if (Settings.AutoRestEnabled &&   // when rest is disabled the army keeps moving instead
+                    !isSoloLeader && _playerChosenSiegeTargets.Count == 0 &&
                     CanDisbandForWeakness() &&
                     IsTooWeakToBesiege(warFaction, armyScore))
                 {
                     if (CampaignTime.Now.ToHours - _lastRestEndHours < RestCooldownHours)
                     {
-                        InformationManager.DisplayMessage(new InformationMessage(
-                            new TextObject("{=CLANARMY_MSG_WEAK_AFTER_REST}The army is too weak to besiege again after resting — disbanding.").ToString(),
-                            TaleWorlds.Library.Color.FromUint(0xFFD700FF)));
+                        ShowModMessage(new TextObject("{=CLANARMY_MSG_WEAK_AFTER_REST}The army is too weak to besiege again after resting — disbanding."));
                         DissolveArmy();
                         return;
                     }
@@ -2080,7 +2101,7 @@ namespace ClanArmiesDeployed
 
                     if (coastalTarget != null)
                     {
-                        bool strongEnough = armyScore >= SettlementStrength(coastalTarget) * 3.0f;
+                        bool strongEnough = armyScore >= SettlementStrength(coastalTarget) * Settings.SiegeStrengthRatio;
 
                         if (strongEnough)
                         {
@@ -2440,6 +2461,7 @@ namespace ClanArmiesDeployed
         {
             try
             {
+                if (!Settings.AutoFormArmies) return;   // master switch: auto army formation disabled in mod settings
                 if (_armyDeployed) return;
                 if (!IsPlayerReady()) return;
                 if (_dissolveCooldownDays > 0) return;
@@ -2522,7 +2544,7 @@ namespace ClanArmiesDeployed
             }
         }
 
-        private const bool AllowPartiesInFriendlySettlements = true;   // ضعها false لتعود للسلوك القديم
+        // AllowPartiesInFriendlySettlements is now a mod setting (Army Behavior group).
 
         private List<MobileParty> GetAvailableClanParties(Kingdom kingdom, MobileParty leaderParty, Clan playerClan)
         {
@@ -2541,17 +2563,17 @@ namespace ClanArmiesDeployed
                     && p.LeaderHero != Hero.MainHero
                     && p.LeaderHero.Clan != kingdom.RulingClan
                     && !p.IsMainParty
-                    && p.MemberRoster.TotalManCount >= 50
+                    && p.MemberRoster.TotalManCount >= Settings.MinPartySizeToJoin
                     && p.Army == null
                     && p.MapEvent == null
                     && p.SiegeEvent == null
                     && (p.CurrentSettlement == null ||
-                        (AllowPartiesInFriendlySettlements
+                        (Settings.AllowPartiesInFriendlySettlements
                             && !p.CurrentSettlement.IsUnderSiege
                             && p.CurrentSettlement.MapFaction != null
                             && !FactionManager.IsAtWarAgainstFaction(kingdom, p.CurrentSettlement.MapFaction)))
                     && p != leaderParty
-                    && (ClanPartiesFormArmySettings.Instance.AllowOwnClanPartiesToJoin || p.LeaderHero.Clan != playerClan)
+                    && (Settings.AllowOwnClanPartiesToJoin || p.LeaderHero.Clan != playerClan)
                     && !kingdom.Armies.Any(a => a != null && a.Parties.Contains(p)))
                 .OrderBy(p => p.Position.Distance(leaderParty.Position))
                 .ToList();
@@ -2576,7 +2598,7 @@ namespace ClanArmiesDeployed
                         && h.PartyBelongedTo.IsActive && !h.PartyBelongedTo.IsMainParty
                         && h.PartyBelongedTo.IsLordParty
                         && h.PartyBelongedTo.Army == null
-                        && h.PartyBelongedTo.MemberRoster.TotalManCount >= 80
+                        && h.PartyBelongedTo.MemberRoster.TotalManCount >= Settings.MinLeaderPartySize
                         && h.PartyBelongedTo.MapFaction == kingdom
                         && !kingdom.Armies.Any(a => a != null && a.LeaderParty != null && a.Parties.Contains(h.PartyBelongedTo))
                         && IsPartyFromPlayerClan(h.PartyBelongedTo))
@@ -2590,7 +2612,7 @@ namespace ClanArmiesDeployed
 
 
                 var leaderParty = leaderHero.PartyBelongedTo;
-                if (Clan.PlayerClan.Influence < 30) return;
+                if (Clan.PlayerClan.Influence < Settings.InfluenceRequiredToForm) return;
                 var clanParties = GetAvailableClanParties(kingdom, leaderParty, Clan.PlayerClan);
                 if (clanParties.Count == 0)
                     return;
@@ -2635,7 +2657,7 @@ namespace ClanArmiesDeployed
                 var inviteCosts = new Dictionary<MobileParty, float>();
                 foreach (var p in candidateParties)
                 {
-                    inviteCosts[p] = MBRandom.RandomInt(8, 20);
+                    inviteCosts[p] = MBRandom.RandomInt(8, 20) * Settings.InfluenceCostMultiplier;
                 }
                 float totalInviteCost = inviteCosts.Values.Sum();
 
@@ -2673,7 +2695,7 @@ namespace ClanArmiesDeployed
 
                 try
                 {
-                    if (ClanPartiesFormArmySettings.Instance.ConfirmArmyCreation)
+                    if (Settings.ConfirmArmyCreation)
                     {
                         if (_confirmationPending) return;
 
@@ -2759,10 +2781,7 @@ namespace ClanArmiesDeployed
                                     _armyWaitDays = 0;
 
 
-                                    InformationManager.DisplayMessage(new InformationMessage(
-                                        new TextObject("{=CLANARMY_MSG_FORMED}{LEADER}'s army has been formed and is ready for war!")
-                                        .SetTextVariable("LEADER", leaderHero.Name.ToString()).ToString(),
-                                        TaleWorlds.Library.Color.FromUint(0xFFD700FF)));
+                                    ShowModMessage(new TextObject("{=CLANARMY_MSG_FORMED}{LEADER}'s army has been formed and is ready for war!").SetTextVariable("LEADER", leaderHero.Name.ToString()));
 
                                     InviteClansIndependent(newArmy, kingdom, playerClan, inviteCosts);
 
@@ -2898,11 +2917,11 @@ namespace ClanArmiesDeployed
             {
                 cumulative += tier.weight;
                 if (roll < cumulative)
-                    return MBRandom.RandomInt(tier.min, tier.max + 1); // max is exclusive in RandomInt
+                    return Math.Min(Settings.MaxPartiesInArmy, MBRandom.RandomInt(tier.min, tier.max + 1)); // max is exclusive in RandomInt
             }
 
             var last = ArmyCapTiers[ArmyCapTiers.Length - 1];
-            return MBRandom.RandomInt(last.min, last.max + 1);
+            return Math.Min(Settings.MaxPartiesInArmy, MBRandom.RandomInt(last.min, last.max + 1));
         }
         private int _createArmyRetryCooldownDays = 0; // ← NEW: spaces out army-creation attempts by 2-3 days
 
@@ -2954,7 +2973,7 @@ namespace ClanArmiesDeployed
 
                     float cost;
                     if (!inviteCosts.TryGetValue(party, out cost))
-                        cost = MBRandom.RandomInt(8, 20);
+                        cost = MBRandom.RandomInt(8, 20) * Settings.InfluenceCostMultiplier;
 
                     if (playerClan.Influence < cost) { skipped++; continue; }   // continue وليس break
 
@@ -3015,41 +3034,36 @@ namespace ClanArmiesDeployed
             {
                 if (_clanArmy == null || _clanArmy.Kingdom == null) return;
 
+                // Player opted out of automatic cohesion payments in the mod settings.
+                if (!Settings.AutoMaintainCohesion) return;
+
                 // Only spend influence to prop up cohesion once it's actually struggling.
                 if (_clanArmy.Cohesion >= 50f) return;
 
                 var playerClan = Clan.PlayerClan;
                 if (playerClan == null) return;
 
-                int fullCost = MBRandom.RandomInt(15, 50);     // 7–20 inclusive — full restore to 100
-                int partialCost = MBRandom.RandomInt(10, 20);   // 2–8 inclusive  — partial restore to 75
+                int fullCost = Math.Max(1, (int)Math.Round(MBRandom.RandomInt(15, 50) * Settings.InfluenceCostMultiplier));     // 7–20 inclusive — full restore to 100
+                int partialCost = Math.Max(1, (int)Math.Round(MBRandom.RandomInt(10, 20) * Settings.InfluenceCostMultiplier));   // 2–8 inclusive  — partial restore to 75
 
                 if (playerClan.Influence >= fullCost)
                 {
                     ChangeClanInfluenceAction.Apply(playerClan, -fullCost);
                     _clanArmy.Cohesion = 100f;
 
-                    InformationManager.DisplayMessage(new InformationMessage(
-                        new TextObject("{=CLANARMY_MSG_UPKEEP_FULL}Army cohesion upkeep: -{COST} Influence (cohesion restored to 100).")
-                        .SetTextVariable("COST", fullCost).ToString()));
+                    ShowModMessage(new TextObject("{=CLANARMY_MSG_UPKEEP_FULL}Army cohesion upkeep: -{COST} Influence (cohesion restored to 100).").SetTextVariable("COST", fullCost));
                 }
                 else if (playerClan.Influence >= partialCost)
                 {
                     ChangeClanInfluenceAction.Apply(playerClan, -partialCost);
                     _clanArmy.Cohesion = Math.Max(_clanArmy.Cohesion, 75f);
 
-                    InformationManager.DisplayMessage(new InformationMessage(
-                        new TextObject("{=CLANARMY_MSG_UPKEEP_PARTIAL}Army cohesion upkeep: -{COST} Influence (partial, cohesion raised to 75). Not enough for full upkeep ({FULL}).")
-                        .SetTextVariable("COST", partialCost)
-                        .SetTextVariable("FULL", fullCost).ToString()));
+                    ShowModMessage(new TextObject("{=CLANARMY_MSG_UPKEEP_PARTIAL}Army cohesion upkeep: -{COST} Influence (partial, cohesion raised to 75). Not enough for full upkeep ({FULL}).").SetTextVariable("COST", partialCost).SetTextVariable("FULL", fullCost));
                 }
                 else
                 {
                     // Can't afford even the partial price — do nothing, try again next day.
-                    InformationManager.DisplayMessage(new InformationMessage(
-                        new TextObject("{=CLANARMY_MSG_UPKEEP_NONE}Army cohesion is low and you lack the Influence to restore it ({HAVE}/{NEED}).")
-                        .SetTextVariable("HAVE", (int)playerClan.Influence)
-                        .SetTextVariable("NEED", partialCost).ToString()));
+                    ShowModMessage(new TextObject("{=CLANARMY_MSG_UPKEEP_NONE}Army cohesion is low and you lack the Influence to restore it ({HAVE}/{NEED}).").SetTextVariable("HAVE", (int)playerClan.Influence).SetTextVariable("NEED", partialCost));
                 }
             }
             catch (Exception e)
@@ -3220,9 +3234,9 @@ namespace ClanArmiesDeployed
         private double _restStartHours = 0;
         private double _lastRestEndHours = -1000;
 
-        private const float BesiegeStrengthRatio = 3.0f;   // قوتنا >= حامية الهدف × هذا الرقم
+        // Siege strength ratio (was a 3.0 const) is now the "Strength ratio needed to besiege" mod setting.
         private const double RestMinHours = 24.0;   // أقل مدة راحة
-        private const double RestMaxHours = 96.0;   // أقصى مدة راحة (4 أيام)
+        // Rest max duration (was a 96h const) is now the "Maximum rest duration (days)" mod setting.
         private const double RestTravelTimeoutHours = 72.0;   // لو ما وصل خلال 3 أيام نلغي
         private const double RestCooldownHours = 48.0;   // ضعف مرة ثانية قبلها = تفكيك
         private const float RestWoundedRatioDone = 0.05f;  // الجرحى <= 5% = انتهى العلاج
@@ -3270,7 +3284,7 @@ namespace ClanArmiesDeployed
                 if (s.MapFaction == null || !FactionManager.IsAtWarAgainstFaction(warFaction, s.MapFaction)) continue;
                 if (s.IsUnderSiege) continue;
                 anyTarget = true;
-                if (armyScore >= GetSettlementStrengthScore(s) * BesiegeStrengthRatio) return false;
+                if (armyScore >= GetSettlementStrengthScore(s) * Settings.SiegeStrengthRatio) return false;
             }
             return anyTarget;
         }
@@ -3311,11 +3325,7 @@ namespace ClanArmiesDeployed
             }
 
             _restStartHours = CampaignTime.Now.ToHours;
-            InformationManager.DisplayMessage(new InformationMessage(
-            new TextObject("{=CLANARMY_MSG_RESTING}{LEADER}'s army is too weak to besiege — resting at {SETTLEMENT} to heal and recruit.")
-                .SetTextVariable("LEADER", leaderParty.LeaderHero?.Name.ToString() ?? "")
-                .SetTextVariable("SETTLEMENT", _restSettlement.Name.ToString()).ToString(),
-                TaleWorlds.Library.Color.FromUint(0xFFD700FF)));
+            ShowModMessage(new TextObject("{=CLANARMY_MSG_RESTING}{LEADER}'s army is too weak to besiege — resting at {SETTLEMENT} to heal and recruit.").SetTextVariable("LEADER", leaderParty.LeaderHero?.Name.ToString() ?? "").SetTextVariable("SETTLEMENT", _restSettlement.Name.ToString()));
             return true;
         }
 
@@ -3323,6 +3333,7 @@ namespace ClanArmiesDeployed
         private bool HandleRestPhase(MobileParty leaderParty, IFaction warFaction)
         {
             if (_restPhase == RestPhase.None) return false;
+            if (!Settings.AutoRestEnabled) { ResetRestState(); return false; }   // rest disabled in mod settings
             double now = CampaignTime.Now.ToHours;
 
             // المستوطنة صارت غير صالحة (حرب/حصار)؟ نبدلها
@@ -3370,22 +3381,18 @@ namespace ClanArmiesDeployed
             double elapsed = now - _restStartHours;
             bool healed = total > 0 && (float)wounded / total <= RestWoundedRatioDone;
 
-            if (elapsed < RestMinHours || (!healed && elapsed < RestMaxHours))
+            if (elapsed < RestMinHours || (!healed && elapsed < Settings.RestMaxDays * 24.0))
                 return true;   // نكمل الانتظار
 
             // انتهت الراحة
             EndRest();
             if (!IsTooWeakToBesiege(warFaction, GetArmyStrengthScore(_clanArmy)))
             {
-                InformationManager.DisplayMessage(new InformationMessage(
-                    new TextObject("{=CLANARMY_MSG_RECOVERED}The army has recovered and is ready to march.").ToString(),
-                    TaleWorlds.Library.Color.FromUint(0xFFD700FF)));
+                ShowModMessage(new TextObject("{=CLANARMY_MSG_RECOVERED}The army has recovered and is ready to march."));
                 return false;   // يرجع للمنطق العادي
             }
 
-            InformationManager.DisplayMessage(new InformationMessage(
-                new TextObject("{=CLANARMY_MSG_STILL_WEAK}The army is still too weak to take any fortress — disbanding.").ToString(),
-                TaleWorlds.Library.Color.FromUint(0xFFD700FF)));
+            ShowModMessage(new TextObject("{=CLANARMY_MSG_STILL_WEAK}The army is still too weak to take any fortress — disbanding."));
 
             if (!CanDisbandForWeakness()) return false;
             DissolveArmy();
