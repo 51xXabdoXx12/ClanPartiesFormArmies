@@ -158,8 +158,11 @@ namespace ClanArmiesDeployed
 
             if (!store.IsSaving && _clanArmy == null)
                 _armyDeployed = false;
-            // Save the leader party, not the Army object itself
-            if (store.IsSaving && _clanArmy?.LeaderParty != null && !_clanArmy.LeaderParty.IsMainParty)
+            // Save the leader party, not the Army object itself — but never overwrite a
+            // still-valid formation-time ref (the engine may have handed leadership
+            // to someone else in the meantime).
+            if (store.IsSaving && _clanArmy?.LeaderParty != null && !_clanArmy.LeaderParty.IsMainParty
+                && (_clanArmyLeaderPartyRef == null || _clanArmyLeaderPartyRef.Army != _clanArmy))
                 _clanArmyLeaderPartyRef = _clanArmy.LeaderParty;
 
             store.SyncData("pca_clanArmyLeaderParty", ref _clanArmyLeaderPartyRef);
@@ -272,25 +275,24 @@ namespace ClanArmiesDeployed
             return false;
         }
 
-        // ← NEW: Invite parties after a delay to ensure army is fully initialized
         // The native engine periodically re-evaluates army leadership (based on
         // leadership skill/renown/troop count) and can silently reassign
-        // Army.LeaderParty away from our chosen NPC — most often onto the player,
-        // especially once the player physically joins the army (MainParty usually
-        // outscores the NPC on leadership/renown). LeaderParty has no public setter
+        // Army.LeaderParty away from our chosen NPC — onto the player (MainParty
+        // usually outscores the NPC on leadership/renown once the player joins),
+        // or onto another lord of the kingdom. LeaderParty has no public setter
         // in this engine version, so this corrects it via the backing field.
         private void EnsureCorrectArmyLeader()
         {
             try
             {
                 if (_clanArmy == null) return;
-                if (_clanArmyLeaderPartyRef == null || !_clanArmyLeaderPartyRef.IsActive) return;
+                // The ref must still belong to THIS army — otherwise it is stale
+                // (a previous army's leader) and forcing it back would corrupt command.
+                if (_clanArmyLeaderPartyRef == null || !_clanArmyLeaderPartyRef.IsActive
+                    || _clanArmyLeaderPartyRef.Army != _clanArmy) return;
 
-                var mainParty = MobileParty.MainParty;
-                if (mainParty == null) return;
-
-                // Only intervene if leadership was specifically handed to the PLAYER.
-                if (_clanArmy.LeaderParty == mainParty && _clanArmy.LeaderParty != _clanArmyLeaderPartyRef)
+                // Intervene on ANY handover (player OR another lord) back to our chosen leader.
+                if (_clanArmy.LeaderParty != _clanArmyLeaderPartyRef)
                 {
                     var prop = typeof(Army).GetProperty("LeaderParty");
                     if (prop != null && prop.CanWrite)
@@ -689,9 +691,6 @@ namespace ClanArmiesDeployed
             }
             catch { return 0f; }
         }
-        // ── NAVAL-AWARE MOVE ORDER ─────────────────────────────────────────────
-        // Call this near the top of PushArmyToAction, BEFORE the normal land logic,
-        // only when War Sails is enabled and the army is currently on ships.
 
 
         private float GetPartyStrengthScore(MobileParty party)
@@ -722,12 +721,10 @@ namespace ClanArmiesDeployed
                     return;
                 }
 
-                int added = 0;
                 foreach (var hull in new[] { lightHull, mediumHull })
                 {
                     var ship = new Ship(hull);
                     ChangeShipOwnerAction.ApplyByMobilePartyCreation(party.Party, ship);
-                    added++;
                 }
 
             }
@@ -2898,6 +2895,7 @@ namespace ClanArmiesDeployed
 
                                     _clanArmy = newArmy;
                                     _armyWaitDays = 0;
+                                    _clanArmyLeaderPartyRef = newArmy.LeaderParty ?? leaderParty;
 
 
                                     ShowModMessage(new TextObject("{=CLANARMY_MSG_FORMED}{LEADER}'s army has been formed and is ready for war!").SetTextVariable("LEADER", leaderHero.Name.ToString()));
@@ -2976,6 +2974,7 @@ namespace ClanArmiesDeployed
 
                         _clanArmy = newArmy;
                         _armyWaitDays = 0;
+                        _clanArmyLeaderPartyRef = newArmy.LeaderParty ?? leaderParty;
 
 
 
@@ -3331,7 +3330,10 @@ namespace ClanArmiesDeployed
             // لو الجيش متجه للميناء أصلاً: لا تعيد الأمر
             if (leader.TargetSettlement == bestPort) return true;
 
-            if (IsPartyActionReady(leader))
+            // Inside an inland settlement the visit order itself makes the leader ride
+            // out (same as a siege order), so never swallow the tick here: returning
+            // true without issuing any order used to delay manual siege targets.
+            if (IsPartyActionReady(leader) || leader.CurrentSettlement != null)
             {
                 OrderVisit(
                     leader, bestPort, MobileParty.NavigationType.Default, false, false);
@@ -3573,6 +3575,7 @@ namespace ClanArmiesDeployed
                 {
 
                     _clanArmy = null;
+                    _clanArmyLeaderPartyRef = null;
                     _dissolveCooldownDays = (isAtWar && _firstArmyFormed) ? MBRandom.RandomInt(1, 3) : 0;
                     _armyDeployed = false;
                     _warJustDeclared = false;

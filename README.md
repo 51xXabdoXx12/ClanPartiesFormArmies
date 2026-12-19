@@ -11,6 +11,18 @@ and naval travel when a ports/ships setup is available.
 - Mount & Blade II: Bannerlord
 - [Mod Configuration Menu (MCM)](https://www.nexusmods.com/mountandblade2bannerlord/mods/612) v5 — the mod's settings live in **Options → Mod Settings → Companion Lead Army**
 
+## Installation
+
+1. Copy this folder into your Bannerlord `Modules/` directory as `Modules/CompanionLeadArmy`
+   (the folder name must match the module `Id` declared in `SubModule.xml`).
+2. Keep `SubModule.xml` at the folder root, next to `ModuleData/`.
+3. Build the solution in **Release** — the project outputs `WarlordCompanions.dll`
+   straight into `Modules/CompanionLeadArmy/bin/Win64_Shipping_Client/`.
+4. Enable **Companion Lead Army** in the launcher's mod loader, below MCM/ButterLib.
+
+> If you already keep your own `SubModule.xml` from an older install, prefer yours —
+> only the folder name and the `Id` value must stay `CompanionLeadArmy`.
+
 ## Mod settings
 
 Everything below can be changed in-game through MCM (and is saved as JSON in the
