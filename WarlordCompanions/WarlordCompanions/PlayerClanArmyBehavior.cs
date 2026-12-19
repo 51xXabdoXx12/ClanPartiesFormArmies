@@ -62,6 +62,21 @@ namespace ClanArmiesDeployed
             catch { /* messaging must never crash the game */ }
         }
 
+        // Localized settlement type labels for the siege-target pickers.
+        private static string SettlementTypeLabel(bool isTown)
+        {
+            return isTown
+                ? new TextObject("{=CLANARMY_TYPE_TOWN}Town").ToString()
+                : new TextObject("{=CLANARMY_TYPE_CASTLE}Castle").ToString();
+        }
+
+        // Localized "distance on the map" label, e.g. "(123m)".
+        private static string DistanceLabel(int distance)
+        {
+            return new TextObject("{=CLANARMY_DIST_LABEL}({DIST}m)")
+                .SetTextVariable("DIST", distance).ToString();
+        }
+
         public override void RegisterEvents()
         {
             CampaignEvents.DailyTickEvent.AddNonSerializedListener(this, OnDailyTick);
@@ -757,9 +772,9 @@ namespace ClanArmiesDeployed
 
                 var elements = candidates.Select(s => new InquiryElement(
                     s,
-                    s.Name.ToString() + "  —  " + (s.IsTown ? "Town" : "Castle")
+                    s.Name.ToString() + "  —  " + SettlementTypeLabel(s.IsTown)
                         + (s.OwnerClan != null ? ", " + s.OwnerClan.Name.ToString() : "")
-                        + "  (" + (int)Math.Sqrt(s.Position.DistanceSquared(leaderParty.Position)) + "m)",
+                        + "  " + DistanceLabel((int)Math.Sqrt(s.Position.DistanceSquared(leaderParty.Position))),
                     null
                 )).ToList();
                 int pickCount = Math.Min(3, candidates.Count);
@@ -872,9 +887,9 @@ namespace ClanArmiesDeployed
 
                 var elements = remaining.Select(s => new InquiryElement(
                     s,
-                    s.Name.ToString() + "  —  " + (s.IsTown ? "Town" : "Castle")
+                    s.Name.ToString() + "  —  " + SettlementTypeLabel(s.IsTown)
                         + (s.OwnerClan != null ? ", " + s.OwnerClan.Name.ToString() : "")
-                        + "  (" + (int)Math.Sqrt(DistanceFromReference(s)) + "m)",
+                        + "  " + DistanceLabel((int)Math.Sqrt(DistanceFromReference(s))),
                     null
                 )).ToList();
 

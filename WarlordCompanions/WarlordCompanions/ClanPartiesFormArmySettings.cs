@@ -1,12 +1,13 @@
 ﻿using MCM.Abstractions.Attributes;
 using MCM.Abstractions.Attributes.v2;
 using MCM.Abstractions.Base.Global;
+using TaleWorlds.Localization;
 
 namespace ClanArmiesDeployed
 {
     public class ClanPartiesFormArmySettings : AttributeGlobalSettings<ClanPartiesFormArmySettings>
     {
-        public override string DisplayName => "Companion Lead Army";
+        public override string DisplayName => new TextObject("{=CLANARMY_DISPLAY_NAME}Companion Lead Army").ToString();
         public override string Id => "CompanionLeadArmySettings";
         public override string FolderName => "CompanionLeadArmy";
         public override string FormatType => "json";
