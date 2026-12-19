@@ -281,13 +281,10 @@ namespace ClanArmiesDeployed
                 // Only intervene if leadership was specifically handed to the PLAYER.
                 if (_clanArmy.LeaderParty == mainParty && _clanArmy.LeaderParty != _clanArmyLeaderPartyRef)
                 {
-                    bool corrected = false;
-
                     var prop = typeof(Army).GetProperty("LeaderParty");
                     if (prop != null && prop.CanWrite)
                     {
                         prop.SetValue(_clanArmy, _clanArmyLeaderPartyRef);
-                        corrected = true;
                     }
                     else
                     {
@@ -296,7 +293,6 @@ namespace ClanArmiesDeployed
                         if (backingField != null)
                         {
                             backingField.SetValue(_clanArmy, _clanArmyLeaderPartyRef);
-                            corrected = true;
                         }
                     }
 
@@ -1718,7 +1714,13 @@ namespace ClanArmiesDeployed
                                     enemyEntered = true;
                                 }
 
-                                incomingScore += GetPartyStrengthScore(p);
+                                // "Incoming" = forces that arrived AFTER the siege started. The
+                                // baseline defenders were already here when we began — counting
+                                // them would let a small army that joins an ally siege of a strong
+                                // city abort it on the very next tick (the garrison alone can
+                                // exceed 2x the junior army's score).
+                                if (!_baselineInside.Contains(p))
+                                    incomingScore += GetPartyStrengthScore(p);
                             }
 
                             bool mustLeave = enemyEntered || (incomingScore > 0f && incomingScore >= ourScore * 2.0f);
@@ -1737,7 +1739,22 @@ namespace ClanArmiesDeployed
                                     .OrderBy(s => s.Position.DistanceSquared(leaderParty.Position))
                                     .FirstOrDefault();
 
-                                if (safeSettlement != null && leaderParty.IsActive && leaderParty.MapEvent == null)
+                                string siegeName = besiegedSettlement != null ? besiegedSettlement.Name.ToString() : "settlement";
+                                if (safeSettlement == null)
+                                {
+                                    // Nothing to cancel into: every friendly town/castle is unavailable.
+                                    // Staying is bad, but lifting with nowhere to go would only make the
+                                    // army re-besiege the same target on the next tick (flip-flop).
+                                    TaleWorlds.Library.Debug.Print("[PlayerClanArmy] Siege retreat needed at " +
+                                        siegeName + " but no safe settlement exists — holding (incoming " + incomingScore + " vs " + ourScore + ").");
+                                }
+                                else if (!leaderParty.IsActive || leaderParty.MapEvent != null)
+                                {
+                                    // Mid-battle: leave the lift-and-retreat for a calmer tick.
+                                    TaleWorlds.Library.Debug.Print("[PlayerClanArmy] Siege retreat deferred at " +
+                                        siegeName + " — leader is in battle (incoming " + incomingScore + " vs " + ourScore + ").");
+                                }
+                                else
                                 {
                                     // A besieging leader fails IsPartyActionReady (BesiegerCamp/SiegeEvent),
                                     // so the old gate made this retreat impossible mid-siege. Lift our own
@@ -1752,11 +1769,10 @@ namespace ClanArmiesDeployed
                                         leaderParty, safeSettlement,
                                         isNavalSiege ? MobileParty.NavigationType.Naval : MobileParty.NavigationType.Default,
                                         false, false, true);
-                                }
 
-                                TaleWorlds.Library.Debug.Print("[PlayerClanArmy] Siege cancelled — enemy entered " +
-                                    (besiegedSettlement != null ? besiegedSettlement.Name.ToString() : "settlement") +
-                                    " (incoming " + incomingScore + " vs " + ourScore + ").");
+                                    TaleWorlds.Library.Debug.Print("[PlayerClanArmy] Siege cancelled — enemy entered " +
+                                        siegeName + ", retreating to " + safeSettlement.Name + " (incoming " + incomingScore + " vs " + ourScore + ").");
+                                }
                                 return;
                             }
 
@@ -1780,6 +1796,16 @@ namespace ClanArmiesDeployed
                         ModLogger.LogError("activesiegecheckforassult", e);
                     }
                     return;
+                }
+
+                // The siege baseline only means anything while WE are besieging. Clear it
+                // as soon as the siege ends so a later re-siege of the same settlement
+                // captures a fresh baseline — stale refs would hide fresh enemy entries
+                // (and pin dead parties in memory forever).
+                if (leaderParty.BesiegerCamp == null && leaderParty.SiegeEvent == null)
+                {
+                    _baselineSettlement = null;
+                    _baselineInside.Clear();
                 }
 
                 // ── EARLY EXITS ───────────────────────────────────────────────────────────
@@ -2368,7 +2394,10 @@ namespace ClanArmiesDeployed
                     .OrderBy(s => s.Position.DistanceSquared(leaderParty.Position))
                     .FirstOrDefault();
 
-                if (nearestEnemyVillage != null && IsPartyActionReady(leaderParty))
+                // While at sea the naval block above already handled coastal raiding and
+                // landing — issuing a naval OrderRaid here with the land parameters
+                // (isFromPort=false, isTargetingPort=false) would be wrong.
+                if (nearestEnemyVillage != null && !leaderParty.IsCurrentlyAtSea && IsPartyActionReady(leaderParty))
                 {
                     OrderRaid(
                         leaderParty,
@@ -2530,7 +2559,12 @@ namespace ClanArmiesDeployed
 
                 // ← بس سيت true إذا الآرمي اتشكلت فعلاً
                 if (_clanArmy != null && _clanArmy.LeaderParty != null && _clanArmy.LeaderParty.IsActive)
+                {
                     _armyDeployed = true;
+                    // The dissolve cooldown is gated on this flag — if it never becomes
+                    // true the cooldown stays 0 and a disbanded army re-forms next day.
+                    _firstArmyFormed = true;
+                }
             }
             catch (Exception e)
             {
@@ -2672,20 +2706,34 @@ namespace ClanArmiesDeployed
 
                 if (!IsPositionSafeForArmyFormation(leaderParty, warFactionForSafety))
                 {
-                    // Current position is dangerous — head to the nearest safe forward
-                    // staging point instead of forming the army out in the open here.
-                    var stagingSettlement = GetForwardStagingSettlement(kingdom, leaderParty);
-                    if (stagingSettlement != null && IsPartyActionReady(leaderParty))
+                    var currentSettlement = leaderParty.CurrentSettlement;
+
+                    // Trapped inside a besieged settlement: no order can be issued from
+                    // in there — wait for the siege to resolve instead of looping daily.
+                    if (currentSettlement != null && currentSettlement.IsUnderSiege)
+                        return;
+
+                    // Already inside a safe settlement: that IS a staging point. OrderVisit
+                    // can never be issued from within a settlement (IsPartyActionReady is
+                    // always false there), so trying to "walk to staging" would freeze army
+                    // formation forever — fall through and form right here instead.
+                    if (currentSettlement == null)
                     {
-                        OrderVisit(
-                            leaderParty, stagingSettlement,
-                            MobileParty.NavigationType.Default, false, false);
+                        // Current position is dangerous — head to the nearest safe forward
+                        // staging point instead of forming the army out in the open here.
+                        var stagingSettlement = GetForwardStagingSettlement(kingdom, leaderParty);
+                        if (stagingSettlement != null && IsPartyActionReady(leaderParty))
+                        {
+                            OrderVisit(
+                                leaderParty, stagingSettlement,
+                                MobileParty.NavigationType.Default, false, false);
+                        }
+                        return;
                     }
-                    return;
                 }
 
-                // Position is safe — proceed to form the army right here in the field,
-                // no need to physically enter a settlement first.
+                // Position is safe (or the leader is already inside a settlement) — proceed
+                // to form the army; no need to physically enter a settlement first.
 
 
                 int availableParties = CountAvailableKingdomParties(kingdom, playerClan, leaderParty);
@@ -2847,7 +2895,10 @@ namespace ClanArmiesDeployed
                                 }
                                 catch (Exception e)
                                 {
+                                    // The manual-picking branch pauses time before opening
+                                    // the picker — resume it here or the game stays frozen.
                                     _confirmationPending = false;
+                                    ResumeTimeAfterArmyPrompt();
                                     ModLogger.LogError("ConfirmArmyCreation_Callback", e);
                                 }
                             },
@@ -2908,14 +2959,19 @@ namespace ClanArmiesDeployed
                 }
                 catch (Exception e)
                 {
-                    ModLogger.LogError("CreateClanArmy crush", e);  // ← NEW
-
+                    // Reset the prompt flags too: a throw between PauseForArmyPrompt() and
+                    // the inquiry callbacks would otherwise leave the game paused AND
+                    // _confirmationPending stuck true (no army prompt would ever show again).
+                    _confirmationPending = false;
+                    ResumeTimeAfterArmyPrompt();
+                    ModLogger.LogError("CreateClanArmy crush", e);
                 }
             }
             catch (Exception e)
             {
-                ModLogger.LogError("CreateClanArmy crush", e);  // ← NEW
-
+                _confirmationPending = false;
+                ResumeTimeAfterArmyPrompt();
+                ModLogger.LogError("CreateClanArmy crush", e);
             }
         }
         private bool _armyPromptPausedGame = false;
