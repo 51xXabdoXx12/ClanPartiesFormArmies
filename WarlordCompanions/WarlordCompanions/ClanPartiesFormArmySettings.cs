@@ -86,7 +86,7 @@ namespace ClanArmiesDeployed
         public int WarDelayDays { get; set; } = 1;
 
         [SettingPropertyFloatingInteger("{=CLANARMY_SIEGE_RATIO_NAME}Strength ratio needed to besiege", 1f, 6f, Order = 1, RequireRestart = false,
-            HintText = "{=CLANARMY_SIEGE_RATIO_HINT}The army only besieges a settlement when its strength is at least this many times the garrison's strength. Higher = more cautious, lower = bolder. Default: 3.0.")]
+            HintText = "{=CLANARMY_SIEGE_RATIO_HINT}The army only besieges a settlement when its strength is at least this many times the defender's strength (garrison, militia and walls). Higher = more cautious, lower = bolder. Default: 3.0.")]
         [SettingPropertyGroup("{=CLANARMY_GROUP_SIEGE}Siege & War")]
         public float SiegeStrengthRatio { get; set; } = 3.0f;
 

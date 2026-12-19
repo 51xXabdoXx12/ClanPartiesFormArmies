@@ -95,7 +95,7 @@
     <string id="CLANARMY_WAR_DELAY_NAME" text="Days to wait after war is declared" />
     <string id="CLANARMY_WAR_DELAY_HINT" text="How many days the clan waits before deploying its army when a war starts. 0 = deploy at the next daily tick. Default: 1." />
     <string id="CLANARMY_SIEGE_RATIO_NAME" text="Strength ratio needed to besiege" />
-    <string id="CLANARMY_SIEGE_RATIO_HINT" text="The army only besieges a settlement when its strength is at least this many times the garrison's strength. Higher = more cautious, lower = bolder. Default: 3.0." />
+    <string id="CLANARMY_SIEGE_RATIO_HINT" text="The army only besieges a settlement when its strength is at least this many times the defender's strength (garrison, militia and walls). Higher = more cautious, lower = bolder. Default: 3.0." />
 
     <!-- Rest & Recovery group -->
     <string id="CLANARMY_GROUP_REST" text="Rest &amp; Recovery" />
