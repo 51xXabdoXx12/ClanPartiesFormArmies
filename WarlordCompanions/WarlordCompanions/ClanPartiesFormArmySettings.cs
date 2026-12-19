@@ -7,7 +7,7 @@ namespace ClanArmiesDeployed
 {
     public class ClanPartiesFormArmySettings : AttributeGlobalSettings<ClanPartiesFormArmySettings>
     {
-        public override string DisplayName => new TextObject("{=CLANARMY_DISPLAY_NAME}Companion Lead Army").ToString();
+        public override string DisplayName => new TextObject("{=CLANARMY_SETTINGS_NAME}Companion Lead Army").ToString();
         public override string Id => "CompanionLeadArmySettings";
         public override string FolderName => "CompanionLeadArmy";
         public override string FormatType => "json";
@@ -27,7 +27,7 @@ namespace ClanArmiesDeployed
         // ───────────────────────────── Army Formation ────────────────────────────
 
         [SettingPropertyBool("{=CLANARMY_OWN_PARTIES_NAME}Allow your own clan's parties to join", Order = 0, RequireRestart = false,
-            HintText = "{=CLANARMY_OWN_PARTIES_HINT}If enabled, parties led by your own clan's heroes can also be invited.")]
+            HintText = "{=CLANARMY_OWN_PARTIES_HINT}If enabled, parties led by your own clan's heroes can also be invited into the auto-formed army.")]
         [SettingPropertyGroup("{=CLANARMY_GROUP_FORMATION}Army Formation", GroupOrder = 1)]
         public bool AllowOwnClanPartiesToJoin { get; set; } = true;
 
