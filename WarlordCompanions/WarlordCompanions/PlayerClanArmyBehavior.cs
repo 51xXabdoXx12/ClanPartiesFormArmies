@@ -102,9 +102,8 @@ namespace ClanArmiesDeployed
                 if (!IsPlayerReady()) return;
                 if (army == null || army.LeaderParty == null) return;
 
-                // Skip armies led by our own clan or our kingdom's ruler (a vassal
-                // player's army is led by the king) — only foreign armies get stripped.
-                if (IsLeaderClanOurs(army.LeaderParty.LeaderHero?.Clan)) return;
+                // Skip if this is our own clan's army
+                if (army.LeaderParty.LeaderHero?.Clan == Clan.PlayerClan) return;
 
                 var playerClan = Clan.PlayerClan;
 
@@ -171,7 +170,7 @@ namespace ClanArmiesDeployed
                 if (_clanArmyLeaderPartyRef != null &&
                     _clanArmyLeaderPartyRef.IsActive &&
                     _clanArmyLeaderPartyRef.Army != null &&
-                    IsLeaderClanOurs(_clanArmyLeaderPartyRef.LeaderHero?.Clan))
+                    _clanArmyLeaderPartyRef.LeaderHero?.Clan == Clan.PlayerClan)
                 {
                     _clanArmy = _clanArmyLeaderPartyRef.Army;
                 }
@@ -479,7 +478,7 @@ namespace ClanArmiesDeployed
             {
                 if (army == null) return;
                 if (army != _clanArmy) return;
-                if (!IsLeaderClanOurs(army.LeaderParty?.LeaderHero?.Clan)) return;
+                if (army.LeaderParty?.LeaderHero?.Clan != Clan.PlayerClan) return;
 
                 var playerClan = Clan.PlayerClan;
                 bool isAtWar = playerClan?.Kingdom != null &&
@@ -539,7 +538,7 @@ namespace ClanArmiesDeployed
                         !_clanArmy.LeaderParty.IsActive ||
                         _clanArmy.LeaderParty.LeaderHero == null ||
                         !_clanArmy.LeaderParty.LeaderHero.IsAlive ||
-                        !IsLeaderClanOurs(_clanArmy.LeaderParty.LeaderHero.Clan) ||
+                        _clanArmy.LeaderParty.LeaderHero.Clan != Clan.PlayerClan ||
                         _clanArmy.Kingdom == null  // army lost kingdom reference
                         ) // army no longer registered
                     {
@@ -1579,9 +1578,7 @@ namespace ClanArmiesDeployed
                 IFaction warFaction = playerClan.Kingdom != null ? (IFaction)playerClan.Kingdom : playerClan;
 
                 bool isSoloLeader = _clanArmy.Parties.Count <= 1;
-                // The leader must be from the player's clan or be the kingdom's
-                // ruler (a vassal player's army is led by the king).
-                if (!IsLeaderClanOurs(leaderParty.LeaderHero?.Clan))
+                if (leaderParty.LeaderHero == null || leaderParty.LeaderHero.Clan != playerClan)
                 {
                     return;
                 }
@@ -2694,34 +2691,17 @@ namespace ClanArmiesDeployed
 
 
 
-                // ── Leader choice ────────────────────────────────────────────────────
-                // Vassal player: summon the KING — the kingdom's ruler leads the army.
-                // King player (or ruler unavailable): fall back to the player's own
-                // clan heroes — the player themself is never picked.
-                bool IsEligibleLeader(Hero h)
-                {
-                    return h != null && h != Hero.MainHero && h.IsAlive && !h.IsPrisoner
-                        && h.PartyBelongedTo != null
+                var leaderHero = playerClan.Heroes
+                    .Where(h => h != Hero.MainHero && h.IsAlive && h.PartyBelongedTo != null
                         && h.PartyBelongedTo.IsActive && !h.PartyBelongedTo.IsMainParty
                         && h.PartyBelongedTo.IsLordParty
                         && h.PartyBelongedTo.Army == null
                         && h.PartyBelongedTo.MemberRoster.TotalManCount >= Settings.MinLeaderPartySize
                         && h.PartyBelongedTo.MapFaction == kingdom
-                        && !kingdom.Armies.Any(a => a != null && a.LeaderParty != null && a.Parties.Contains(h.PartyBelongedTo));
-                }
-
-                Hero leaderHero = null;
-                var ruler = kingdom.RulingClan?.Leader;
-                if (ruler != null && IsEligibleLeader(ruler))
-                    leaderHero = ruler;
-
-                if (leaderHero == null)
-                {
-                    leaderHero = playerClan.Heroes
-                        .Where(h => IsEligibleLeader(h) && IsPartyFromPlayerClan(h.PartyBelongedTo))
-                        .OrderByDescending(h => h.PartyBelongedTo.MemberRoster.TotalManCount)
-                        .FirstOrDefault();
-                }
+                        && !kingdom.Armies.Any(a => a != null && a.LeaderParty != null && a.Parties.Contains(h.PartyBelongedTo))
+                        && IsPartyFromPlayerClan(h.PartyBelongedTo))
+                    .OrderByDescending(h => h.PartyBelongedTo.MemberRoster.TotalManCount)
+                    .FirstOrDefault();
 
                 if (leaderHero == null)
                 {
@@ -3198,16 +3178,6 @@ namespace ClanArmiesDeployed
         }
         [NonSerialized]
         private List<MobileParty> _invitedPartiesPending = new List<MobileParty>();
-
-        // True when a clan may lead the player's army: the player's own clan, or the
-        // ruler of the player's kingdom — a vassal player's army is led by the king.
-        private static bool IsLeaderClanOurs(Clan clan)
-        {
-            if (clan == null) return false;
-            if (clan == Clan.PlayerClan) return true;
-            var kingdom = Clan.PlayerClan?.Kingdom;
-            return kingdom != null && clan == kingdom.RulingClan;
-        }
 
         private bool IsPartyFromPlayerClan(MobileParty party)
         {
