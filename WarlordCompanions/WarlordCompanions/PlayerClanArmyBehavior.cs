@@ -139,13 +139,18 @@ namespace ClanArmiesDeployed
             store.SyncData("pca_createArmyRetryCooldownDays", ref _createArmyRetryCooldownDays); // ← NEW
             store.SyncData("pca_firstArmyFormed", ref _firstArmyFormed); // ← bonus: this was also missing
             store.SyncData("pca_shouldRetryArmy", ref _shouldRetryArmy);
-            store.SyncData("pca_currentSiegeTarget", ref _currentSiegeTarget);
             store.SyncData("pca_invitedPartiesPending", ref _invitedPartiesPending);
             int restPhaseInt = (int)_restPhase;
             store.SyncData("pca_restPhase", ref restPhaseInt);
             store.SyncData("pca_restSettlement", ref _restSettlement);
             store.SyncData("pca_restStartHours", ref _restStartHours);
             store.SyncData("pca_lastRestEndHours", ref _lastRestEndHours);
+            // Manual-targeting / no-disband protection must survive save/load, otherwise
+            // a freshly loaded game could disband the army right away (issue: these
+            // fields were never persisted).
+            store.SyncData("pca_awaitingManualTargets", ref _awaitingManualTargets);
+            store.SyncData("pca_manualTargetingStartHours", ref _manualTargetingStartHours);
+            store.SyncData("pca_noDisbandUntilHours", ref _noDisbandUntilHours);
 
 
             if (!store.IsSaving && _clanArmy == null)
@@ -421,19 +426,27 @@ namespace ClanArmiesDeployed
                 if (kingdom == null) return;
                 if (f1 != kingdom && f2 != kingdom) return;
 
-
+                // Peace with ONE faction must not disband the army while another war
+                // is still running — keep it for the remaining wars.
+                var peaceWith = f1 == kingdom ? f2 : f1;
+                bool stillAtWar = Kingdom.All.Any(k =>
+                    k != kingdom && k != peaceWith &&
+                    FactionManager.IsAtWarAgainstFaction(kingdom, k));
+                if (stillAtWar) return;
 
                 if (IsPlayerInArmy())
                 {
-
                     _clanArmy = null;
                     _armyDeployed = false;
+                    // Don't leak siege orders / rest state into the next army.
+                    _playerChosenSiegeTargets.Clear();
+                    ResetRestState();
+                    _lastOrders.Clear();
                     return;
                 }
                 _retryDayCounter = 0;
-                _pendingLeaderParty = null;
-                _warJustDeclared = false;  // ← MOVE HERE
-                _warDelayCounter = 0;      // ← MOVE HERE
+                _warJustDeclared = false;
+                _warDelayCounter = 0;
                 _armyWaitDays = 0;
                 DissolveArmy();
             }
@@ -466,7 +479,8 @@ namespace ClanArmiesDeployed
                 _clanArmy = null;
                 ResetRestState();
                 _armyDeployed = false;
-                _currentSiegeTarget = null;
+                // A re-formed army must not inherit the old army's siege orders.
+                _playerChosenSiegeTargets.Clear();
                 _shouldRetryArmy = true;
                 _lastOrders.Clear();
             }
@@ -517,7 +531,10 @@ namespace ClanArmiesDeployed
                     {
                         _clanArmy = null;
                         _armyDeployed = false;
-                        _currentSiegeTarget = null; // ← only here
+                        // Reset army-scoped state so a future army does not inherit
+                        // this one's siege targets or rest destination.
+                        _playerChosenSiegeTargets.Clear();
+                        ResetRestState();
                     }
                 }
 
@@ -553,7 +570,7 @@ namespace ClanArmiesDeployed
                 {
                     if (_armyWaitDays < Settings.GatherWaitDays)
                     {
-                        bool allGathered = _invitedPartiesPending.Count > 0 &&
+                        bool allGathered = _invitedPartiesPending.Count == 0 ||
                             _invitedPartiesPending.All(p =>
                                 p == null ||
                                 !p.IsActive ||
@@ -615,7 +632,6 @@ namespace ClanArmiesDeployed
             }
         }
 
-        private Settlement _currentSiegeTarget = null;
         private int _armyWaitDays = 0;
         private bool _startupWarChecked = false; // ADD THIS
 
@@ -670,8 +686,8 @@ namespace ClanArmiesDeployed
             if (party == null || !party.IsActive) return 0f;
             return GetRosterStrength(party.MemberRoster);
         }
-        // يحذف سفن قائد الجيش عندما يكون على البر (ليس في ميناء ولا في البحر).
-        // لا يحذف أثناء الإبحار حتى لا ينقطع الرحلة.
+        // يمنح سفن بداية للطرف عندما يكون في ميناء وليس عنده أي سفن.
+        // لا يمنحها أثناء الإبحار حتى لا ينقطع الرحلة.
 
         private void GrantStarterShipsIfNeeded(MobileParty party, MobileParty ownerParty)
         {
@@ -707,13 +723,6 @@ namespace ClanArmiesDeployed
                 ModLogger.LogError("GrantStarterShipsIfNeeded", e);
             }
         }
-        // ── SHIP OWNER RESOLUTION (cached, resolved once) ─────────────────────────
-        private static System.Reflection.PropertyInfo _shipOwnerProp;
-        private static System.Reflection.FieldInfo _shipOwnerField;
-
-
-        // Returns true only if the owner was actually set. Callers must not keep/add
-        // the ship if this returns false.
         private static bool IsModuleEnabled(string moduleId)
         {
             // GetModules returns the list of all loaded modules
@@ -950,6 +959,7 @@ namespace ClanArmiesDeployed
             if (CampaignTime.Now.ToHours - _manualTargetingStartHours > 24.0)
             {
                 _awaitingManualTargets = false;
+                ResumeTimeAfterArmyPrompt();
                 return false;
             }
             return true;
@@ -963,6 +973,7 @@ namespace ClanArmiesDeployed
         private void OnManualTargetingFinished()
         {
             _awaitingManualTargets = false;
+            ResumeTimeAfterArmyPrompt();
 
             if (_playerChosenSiegeTargets == null || _playerChosenSiegeTargets.Count == 0)
             {
@@ -1010,7 +1021,7 @@ namespace ClanArmiesDeployed
         // ── Tick cache ──
 
         // Item 21: read the NavalDLC flag once instead of every tick
-        private const float JoinSiegeRatio = 2.0f;   // our strength must be at least 1.5x the enemy's
+        private const float JoinSiegeRatio = 2.0f;   // our strength must be at least 2x the enemy's
         private const float SiegeReliefRadius = 15f;
 
         private bool CanSafelyJoinSiege(Settlement siegeTarget, MobileParty besiegerLeader, float ourScore, IFaction warFaction)
@@ -1103,7 +1114,6 @@ namespace ClanArmiesDeployed
         {
             if (!ShouldRunThreatCheck())
             {
-                _fleeingFromArmy = null;
                 return false;
             }
 
@@ -1146,7 +1156,6 @@ namespace ClanArmiesDeployed
 
             if (pursuingHostiles.Count == 0)
             {
-                _fleeingFromArmy = null;
                 return false;
             }
 
@@ -1172,7 +1181,6 @@ namespace ClanArmiesDeployed
 
             if (worstThreat.representative == null || worstThreat.strength <= armyScore)
             {
-                _fleeingFromArmy = null;
                 return false;
             }
 
@@ -1214,8 +1222,6 @@ namespace ClanArmiesDeployed
             // Stand and fight if we're stronger with allies
             if (ourScoreWithAllies > worstThreat.strength)
             {
-                _fleeingFromArmy = null;
-
                 foreach (var allyArmy in nearbyAllyArmies)
                 {
                     if (allyArmy?.LeaderParty == null || !allyArmy.LeaderParty.IsActive) continue;
@@ -1247,8 +1253,6 @@ namespace ClanArmiesDeployed
             }
 
             // Not strong enough even with allies: flee
-            _fleeingFromArmy = worstThreat.army;
-
             var safeSettlement = _cachedFriendlySettlements
                 .Where(s => s != null && (s.IsTown || s.IsCastle) && s.MapFaction != null &&
                     !FactionManager.IsAtWarAgainstFaction(warFaction, s.MapFaction) &&
@@ -1708,7 +1712,11 @@ namespace ClanArmiesDeployed
                                 if (!insideBesieged && !atSeaNearBesieged && !nearLeader) continue;
 
                                 // An enemy that was NOT inside when the siege started has entered: cancel the siege
-                                if (insideBesieged && !_baselineInside.Contains(p) && (GetPartyStrengthScore(p) >= ourScore * 0.5f || armyScore1 >= ourScore  * 0.5f))
+                                if (insideBesieged && !_baselineInside.Contains(p) &&
+                                    (GetPartyStrengthScore(p) >= ourScore * 0.5f || armyScore1 >= ourScore * 0.5f))
+                                {
+                                    enemyEntered = true;
+                                }
 
                                 incomingScore += GetPartyStrengthScore(p);
                             }
@@ -1729,12 +1737,21 @@ namespace ClanArmiesDeployed
                                     .OrderBy(s => s.Position.DistanceSquared(leaderParty.Position))
                                     .FirstOrDefault();
 
-                                if (safeSettlement != null && IsPartyActionReady(leaderParty))
+                                if (safeSettlement != null && leaderParty.IsActive && leaderParty.MapEvent == null)
                                 {
+                                    // A besieging leader fails IsPartyActionReady (BesiegerCamp/SiegeEvent),
+                                    // so the old gate made this retreat impossible mid-siege. Lift our own
+                                    // siege first, then issue the retreat as an urgent order.
+                                    if (leaderParty.BesiegerCamp != null || leaderParty.SiegeEvent != null)
+                                    {
+                                        try { LiftSiegeAction.GetGameAction(leaderParty); }
+                                        catch (Exception liftEx) { ModLogger.LogError("mustleave_liftsiege", liftEx); }
+                                    }
+
                                     OrderVisit(
                                         leaderParty, safeSettlement,
                                         isNavalSiege ? MobileParty.NavigationType.Naval : MobileParty.NavigationType.Default,
-                                        false, false);
+                                        false, false, true);
                                 }
 
                                 TaleWorlds.Library.Debug.Print("[PlayerClanArmy] Siege cancelled — enemy entered " +
@@ -1803,10 +1820,9 @@ namespace ClanArmiesDeployed
                         else
                             enemyScore = PartyStrength(besiegerParty);
 
-                        var garrison = besiegedFriendlySettlement.Town?.GarrisonParty;
-                        if (garrison != null && garrison.IsActive)
-                            enemyScore += GetRosterStrength(garrison.MemberRoster);
-
+                        // The besieged settlement is FRIENDLY — its garrison fights for us,
+                        // so it must never be added to the enemy's strength (the naval copy
+                        // of this code already got it right).
                         float ourScore = ArmyStrength(_clanArmy);
 
                         var nearbyFriendlyParties = _cachedOwnParties
@@ -1926,7 +1942,8 @@ namespace ClanArmiesDeployed
 
                 if (_playerChosenSiegeTargets.Count > 0)
                 {
-                    if (leaderParty == MobileParty.MainParty || isSoloLeader) return;
+                    // Player personally leading: never auto-issue siege orders over their head.
+                    if (leaderParty == MobileParty.MainParty) return;
 
                     Settlement nextTarget = null;
 
@@ -1951,8 +1968,11 @@ namespace ClanArmiesDeployed
                         _playerChosenSiegeTargets.RemoveAt(0);
                     }
 
-                    // ← THE FIX: only issue the order if we actually found one
-                    if (nextTarget != null)
+                    // ← THE FIX: only issue the order if we actually found one.
+                    // A lone leader (army of 1) can't assault fortifications alone, so it
+                    // skips this manual queue — but it must NOT return here, or the army
+                    // would stand idle forever instead of fighting/supporting below.
+                    if (nextTarget != null && !isSoloLeader)
                     {
                         if (SendViaPortIfSeaIsCloser(leaderParty, nextTarget, warFaction)) return;
 
@@ -1966,7 +1986,7 @@ namespace ClanArmiesDeployed
 
                         return;
                     }
-                    // else: queue is now empty — fall through to section 4, don't return
+                    // else: queue empty (or solo leader) — fall through to section 4, don't return
                 }
 
 
@@ -2210,7 +2230,7 @@ namespace ClanArmiesDeployed
                             .FirstOrDefault(p => p != null &&
                                 p.IsActive &&
                                 p.MapFaction != null &&
-                                p.IsLordParty == false &&
+                                p.IsLordParty == true &&   // village raiders are lord parties
                                 FactionManager.IsAtWarAgainstFaction(warFaction, p.MapFaction) &&
                                 p.TargetSettlement == coastalFriendlyVillageRaided);
 
@@ -2301,7 +2321,7 @@ namespace ClanArmiesDeployed
                     if (nearbyFriendlySiegesail != null)
                     {
                         var siegeTarget = nearbyFriendlySiegesail.BesiegerCamp?.SiegeEvent?.BesiegedSettlement;
-                        if (siegeTarget != null && CanSafelyJoinSiege(siegeTarget, nearbyFriendlySiege, armyScore, warFaction))
+                        if (siegeTarget != null && CanSafelyJoinSiege(siegeTarget, nearbyFriendlySiegesail, armyScore, warFaction))
                         {
                             if (!EnsureAtPortBeforeSailing(leaderParty, warFaction)) return;   // ← هنا
                             OrderBesiege(
@@ -2435,7 +2455,8 @@ namespace ClanArmiesDeployed
                 if (besiegerClan != null && Clan.PlayerClan != null)
                 {
                     int relation = besiegerClan.GetRelationWithClan(Clan.PlayerClan);
-                    if (relation >= 200) return true;
+                    // Relations run -100..100 in game — the old >= 200 could never pass.
+                    if (relation >= 20) return true;
                 }
 
                 return false;
@@ -2446,10 +2467,24 @@ namespace ClanArmiesDeployed
                 return false;
             }
         }
-        private Army _fleeingFromArmy = null; // ← NEW field, add near your other private fields
+        // Garrison + militia + walls. Counting only the garrison made every
+        // SiegeStrengthRatio check measure against an artificially weak defender
+        // (militia fight alongside the garrison during a siege).
         private float GetSettlementStrengthScore(Settlement settlement)
         {
-            return GetRosterStrength(settlement.Town?.GarrisonParty?.MemberRoster);
+            if (settlement == null) return 0f;
+
+            float score = GetRosterStrength(settlement.Town?.GarrisonParty?.MemberRoster);
+
+            // Militia are low-tier troops, but they do take part in the defense —
+            // count each one like a weight-1 garrison troop.
+            score += settlement.Militia;
+
+            // Walls (level 1–3) are real defensive strength the old baseline ignored.
+            if (settlement.Town != null)
+                score += settlement.Town.GetWallLevel() * 100f;
+
+            return score;
         }
         private CampaignTime _nextThreatCheck = CampaignTime.Zero;
 
@@ -2645,8 +2680,6 @@ namespace ClanArmiesDeployed
                         OrderVisit(
                             leaderParty, stagingSettlement,
                             MobileParty.NavigationType.Default, false, false);
-                        _pendingLeaderParty = leaderParty;
-
                     }
                     return;
                 }
@@ -2755,6 +2788,7 @@ namespace ClanArmiesDeployed
                                 try
                                 {
                                     _confirmationPending = false;
+                                    ResumeTimeAfterArmyPrompt();
 
                                     string choice = selected?.FirstOrDefault()?.Identifier as string;
                                     if (choice == null || choice == "decline")
@@ -2776,9 +2810,7 @@ namespace ClanArmiesDeployed
                                         return;
                                     }
 
-                                    kingdom.CreateArmy(leaderHero,
-                                        leaderParty.CurrentSettlement ?? leaderParty.TargetSettlement ?? GetForwardStagingSettlement(kingdom, leaderParty),
-                                        Army.ArmyTypes.Besieger);
+                                    kingdom.CreateArmy(leaderHero, targetSettlement, Army.ArmyTypes.Besieger);
                                     Army newArmy = leaderParty.Army;
 
                                     if (newArmy == null)
@@ -2792,7 +2824,6 @@ namespace ClanArmiesDeployed
                                     newArmy.Cohesion = 100f;
 
                                     _clanArmy = newArmy;
-                                    _inviteDelayTicks = 5;
                                     _armyWaitDays = 0;
 
 
@@ -2825,6 +2856,7 @@ namespace ClanArmiesDeployed
                                 try
                                 {
                                     _confirmationPending = false;
+                                    ResumeTimeAfterArmyPrompt();
                                     _createArmyRetryCooldownDays = MBRandom.RandomInt(2, 4);
                                     _shouldRetryArmy = true;
                                     _retryDayCounter = 0;
@@ -2840,9 +2872,20 @@ namespace ClanArmiesDeployed
                     }
                     else
                     {
-                        kingdom.CreateArmy(leaderHero,
-                            leaderParty.CurrentSettlement ?? leaderParty.TargetSettlement ?? GetForwardStagingSettlement(kingdom, leaderParty),
-                            Army.ArmyTypes.Besieger);
+                        var targetSettlement = leaderParty.CurrentSettlement
+                            ?? leaderParty.TargetSettlement
+                            ?? GetForwardStagingSettlement(kingdom, leaderParty);
+
+                        // Same guard as the popup path: if every settlement is unavailable
+                        // (all besieged / out of reach), never call CreateArmy with null.
+                        if (targetSettlement == null)
+                        {
+                            _shouldRetryArmy = true;
+                            _retryDayCounter = 0;
+                            return;
+                        }
+
+                        kingdom.CreateArmy(leaderHero, targetSettlement, Army.ArmyTypes.Besieger);
                         Army newArmy = leaderParty.Army;
 
                         if (newArmy == null)
@@ -2856,7 +2899,6 @@ namespace ClanArmiesDeployed
 
 
                         _clanArmy = newArmy;
-                        _inviteDelayTicks = 5;
                         _armyWaitDays = 0;
 
 
@@ -2886,11 +2928,37 @@ namespace ClanArmiesDeployed
             {
                 var campaign = Campaign.Current;
                 if (campaign == null) return;
+                if (!_armyPromptPausedGame)
+                {
+                    _timeModeBeforeArmyPrompt = campaign.TimeControlMode;
+                    _armyPromptPausedGame = true;
+                }
                 campaign.TimeControlMode = CampaignTimeControlMode.Stop;
             }
             catch (Exception e)
             {
                 ModLogger.LogError("PauseForArmyPrompt", e);
+            }
+        }
+
+        // Restores the time mode saved by PauseForArmyPrompt. Every popup/picker
+        // callback (and the safety timeout) calls this so the game never stays
+        // stuck on Stop after a prompt closes.
+        private void ResumeTimeAfterArmyPrompt()
+        {
+            try
+            {
+                if (!_armyPromptPausedGame) return;
+                _armyPromptPausedGame = false;
+                var campaign = Campaign.Current;
+                if (campaign == null) return;
+                // Only restore if the player has not changed the mode themselves meanwhile.
+                if (campaign.TimeControlMode == CampaignTimeControlMode.Stop)
+                    campaign.TimeControlMode = _timeModeBeforeArmyPrompt;
+            }
+            catch (Exception e)
+            {
+                ModLogger.LogError("ResumeTimeAfterArmyPrompt", e);
             }
         }
         // True if at least one settlement belonging to a faction we're at war with exists.
@@ -2915,14 +2983,13 @@ namespace ClanArmiesDeployed
         }
         private static readonly (float weight, int min, int max)[] ArmyCapTiers = new (float, int, int)[]
         {
-            (0.50f, 7, 11),    // 60% — small army
-            (0.35f, 12, 17),   // 25% — medium army
+            (0.50f, 7, 11),    // 50% — small army
+            (0.35f, 12, 17),   // 35% — medium army
             (0.10f, 18, 24),   // 10% — large army
             (0.05f, 25, 35),   // 5%  — massive army
-        };                     // sums to exactly 1.00                // sums to exactly 1.00
+        };                     // sums to exactly 1.00
 
 
-        private int _inviteDelayTicks = 0;
         private int RollArmyCap()
         {
             float roll = MBRandom.RandomFloat;
@@ -2948,9 +3015,6 @@ namespace ClanArmiesDeployed
             try { return GetAvailableClanParties(kingdom, leaderParty, playerClan).Count; }
             catch { return 0; }
         }
-
-        [NonSerialized]
-        private MobileParty _pendingLeaderParty = null;
 
         // ← RENAMED: Now makes parties INDEPENDENT instead of merged
         private void InviteClansIndependent(Army army, Kingdom kingdom, Clan playerClan, Dictionary<MobileParty, float> inviteCosts)
@@ -3058,8 +3122,8 @@ namespace ClanArmiesDeployed
                 var playerClan = Clan.PlayerClan;
                 if (playerClan == null) return;
 
-                int fullCost = Math.Max(1, (int)Math.Round(MBRandom.RandomInt(15, 50) * Settings.InfluenceCostMultiplier));     // 7–20 inclusive — full restore to 100
-                int partialCost = Math.Max(1, (int)Math.Round(MBRandom.RandomInt(10, 20) * Settings.InfluenceCostMultiplier));   // 2–8 inclusive  — partial restore to 75
+                int fullCost = Math.Max(1, (int)Math.Round(MBRandom.RandomInt(15, 50) * Settings.InfluenceCostMultiplier));     // 15–49 inclusive — full restore to 100
+                int partialCost = Math.Max(1, (int)Math.Round(MBRandom.RandomInt(10, 20) * Settings.InfluenceCostMultiplier));   // 10–19 inclusive — partial restore to 75
 
                 if (playerClan.Influence >= fullCost)
                 {
@@ -3430,32 +3494,38 @@ namespace ClanArmiesDeployed
                     _armyDeployed = false;
                     _warJustDeclared = false;
                     _warDelayCounter = 0;
-                    _currentSiegeTarget = null;
-                    _playerChosenSiegeTargets.Clear();   // ← add this line in both spots (early-return branch and full-dissolve branch)
+                    _playerChosenSiegeTargets.Clear();
                     _shouldRetryArmy = false;
                     _retryDayCounter = 0;
-                    _pendingLeaderParty = null;
                     _armyWaitDays = 0;
                     return;
                 }
 
-                _currentSiegeTarget = null;
                 _shouldRetryArmy = false;
 
                 if (_clanArmy != null)
                 {
-                    foreach (var party in _clanArmy.Parties.ToList())
+                    var disbandingArmy = _clanArmy;
+                    foreach (var party in disbandingArmy.Parties.ToList())
                     {
                         try
                         {
                             if (party == null) continue;
-                            if (party == _clanArmy.LeaderParty) continue;
+                            if (party == disbandingArmy.LeaderParty) continue;
                             if (party.IsMainParty) continue;
-                            if (party.Army != _clanArmy) continue;
+                            if (party.Army != disbandingArmy) continue;
                             if (party.MapEvent != null) continue;
                             party.Army = null;
                         }
                         catch { }
+                    }
+
+                    // Also unbind the leader: leaving it attached keeps a one-party
+                    // "orphan" army wandering until the engine disperses it on its own.
+                    var orphanLeader = disbandingArmy.LeaderParty;
+                    if (orphanLeader != null && orphanLeader.Army == disbandingArmy && !orphanLeader.IsMainParty)
+                    {
+                        try { orphanLeader.Army = null; } catch { }
                     }
                 }
 
@@ -3464,9 +3534,8 @@ namespace ClanArmiesDeployed
                 _armyDeployed = false;
                 _warJustDeclared = false;
                 _warDelayCounter = 0;
-                _playerChosenSiegeTargets.Clear();   // ← add this line in both spots (early-return branch and full-dissolve branch)
+                _playerChosenSiegeTargets.Clear();
                 _retryDayCounter = 0;
-                _pendingLeaderParty = null;
                 _armyWaitDays = 0;
                 _lastOrders.Clear();
             }
