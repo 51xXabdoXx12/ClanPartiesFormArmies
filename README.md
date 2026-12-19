@@ -61,3 +61,18 @@ game's ModSettings folder). Defaults match the mod's original behavior.
 
 Each session appends to `Logs/CompanionLeadArmy_Log.txt` inside the mod's own
 folder in `Modules`, including the mod/game versions that were running.
+
+## Localization (for translators)
+
+`ModuleData/Languages/EN/std_clanarmy.xml` is the complete English source file:
+all 88 `{=KEY}` strings the game code references (settings names and hints,
+in-game messages, popups, buttons, and the 23 army-formation flavor messages).
+
+To translate the mod into another language:
+
+1. Copy the file to `ModuleData/Languages/<LANG>/` inside the mod folder.
+2. Change `<tag language="English" />` to your language's name.
+3. Translate each `text="..."` value — keep the `{PLACEHOLDER}` variables
+   (`{LEADER}`, `{COUNT}`, `{COST}`, `{NAMES}`, ...) exactly as they are.
+
+Any key without a translation automatically falls back to the English text.
