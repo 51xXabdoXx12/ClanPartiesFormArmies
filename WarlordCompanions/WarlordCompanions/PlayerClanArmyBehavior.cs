@@ -3530,19 +3530,14 @@ namespace ClanArmiesDeployed
         // appears.
         public static void AddMarshalDialogs(CampaignGameStarter starter)
         {
-            starter.AddDialogLine("clanarmy_marshal_offer", "start", "clanarmy_marshal_menu",
+            // EXTRA option on the EXISTING hero/governor conversation node
+            // (hero_main_options): the vanilla lines ("How are things...", "I must
+            // leave now", the recall option...) stay untouched — this player line
+            // simply appears alongside them whenever the condition passes.
+            starter.AddPlayerLine("clanarmy_marshal_choose", "hero_main_options", "close_window",
                 "{=CLANARMY_MARSHAL_OFFER}I wish to name one of my companions as my marshal.",
-                () => CanOfferMarshalTalk(), null, 100);
-
-            starter.AddPlayerLine("clanarmy_marshal_choose", "clanarmy_marshal_menu", "close_window",
-                "{=CLANARMY_MARSHAL_CHOOSE}Let me choose who will be my marshal.",
                 () => CanOfferMarshalTalk(),
-                () =>
-                {
-                    try { Campaign.Current.ConversationManager.EndConversation(); }
-                    catch { }
-                    Instance?.ShowMarshalPicker();
-                }, 100);
+                () => Instance?.ShowMarshalPicker(), 100);
         }
 
         private static bool CanOfferMarshalTalk()
