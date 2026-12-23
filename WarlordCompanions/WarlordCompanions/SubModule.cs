@@ -30,8 +30,13 @@ namespace ClanArmiesDeployed
         {
             if (starter is CampaignGameStarter campaignGameStarter)
             {
-                campaignGameStarter.AddBehavior(new PlayerClanArmyBehavior());
+                var behavior = new PlayerClanArmyBehavior();
+                campaignGameStarter.AddBehavior(behavior);
+                PlayerClanArmyBehavior.Instance = behavior;
 
+                // Marshal system conversation (only active when the MCM "Marshal
+                // system" option is enabled — the line's condition hides it in auto).
+                campaignGameStarter.AddDialogs(PlayerClanArmyBehavior.AddMarshalDialogs);
             }
         }
 

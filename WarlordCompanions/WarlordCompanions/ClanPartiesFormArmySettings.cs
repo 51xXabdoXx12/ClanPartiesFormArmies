@@ -56,6 +56,11 @@ namespace ClanArmiesDeployed
         [SettingPropertyGroup("{=CLANARMY_GROUP_FORMATION}Army Formation")]
         public int MaxPartiesInArmy { get; set; } = 35;
 
+        [SettingPropertyBool("{=CLANARMY_MARSHAL_NAME}Marshal system", Order = 6, RequireRestart = false,
+            HintText = "{=CLANARMY_MARSHAL_HINT}Default: disabled (auto mode — no conversation appears). If enabled, talk to the elder notable in one of your own towns and choose one of your companions to be your marshal: the marshal's party then leads the mod's army instead of the biggest clan party.")]
+        [SettingPropertyGroup("{=CLANARMY_GROUP_FORMATION}Army Formation")]
+        public bool MarshalSystemEnabled { get; set; } = false;
+
         // ────────────────────────────── Army Behavior ────────────────────────────
 
         [SettingPropertyBool("{=CLANARMY_FRIENDLY_SETTLE_NAME}Recruit parties resting in friendly settlements", Order = 0, RequireRestart = false,

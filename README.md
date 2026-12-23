@@ -45,6 +45,7 @@ game's ModSettings folder). Defaults match the mod's original behavior.
 | Minimum size to join | 50 | Only parties with at least this many troops are invited. |
 | Influence needed to form | 30 | Clan Influence required before the army can be formed. |
 | Maximum parties in the army | 35 | Hard cap on army size; the random size roll (usually 7–35 parties) is clamped to this. |
+| Marshal system | disabled | In Marshal mode, talk to the elder notable of your own town to appoint one of your companions as marshal — his party then leads the mod's army. In auto mode (default) no such conversation appears. |
 
 ### Army Behavior
 
@@ -52,8 +53,8 @@ game's ModSettings folder). Defaults match the mod's original behavior.
 |---|---|---|
 | Recruit parties resting in friendly settlements | enabled | Allow inviting parties that are currently inside a friendly (not besieged) settlement. |
 | Days to wait for the army to gather | 3 | Days to wait for invited parties to gather before marching (0 = march immediately). |
-| Automatically pay for army cohesion | enabled | Spend Influence to keep the army together when cohesion runs low. |
-| Influence cost multiplier | 1.0 | Scales every Influence cost the mod charges (invites and cohesion upkeep). |
+| Automatically pay for army cohesion | enabled | Spend Influence to keep the army together when cohesion runs low — free when the army contains only your own clan's parties. |
+| Influence cost multiplier | 1.0 | Scales every Influence cost the mod charges (invites and cohesion upkeep). Inviting your own clan's parties costs no Influence. |
 
 ### Siege & War
 
@@ -77,7 +78,7 @@ folder in `Modules`, including the mod/game versions that were running.
 ## Localization (for translators)
 
 `ModuleData/Languages/EN/std_clanarmy.xml` is the complete English source file:
-all 88 `{=KEY}` strings the game code references (settings names and hints,
+all 97 `{=KEY}` strings the game code references (settings names and hints,
 in-game messages, popups, buttons, and the 23 army-formation flavor messages).
 
 To translate the mod into another language:

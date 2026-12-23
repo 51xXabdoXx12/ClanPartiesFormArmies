@@ -109,5 +109,16 @@
     <string id="CLANARMY_TYPE_CASTLE" text="Castle" />
     <string id="CLANARMY_DIST_LABEL" text="({DIST}m)" />
 
+    <!-- ==================== Marshal system ==================== -->
+    <string id="CLANARMY_MARSHAL_NAME" text="Marshal system" />
+    <string id="CLANARMY_MARSHAL_HINT" text="Default: disabled (auto mode - no conversation appears). If enabled, talk to the elder notable in one of your own towns and choose one of your companions to be your marshal: the marshal's party then leads the mod's army instead of the biggest clan party." />
+    <string id="CLANARMY_MARSHAL_OFFER" text="I wish to name one of my companions as my marshal." />
+    <string id="CLANARMY_MARSHAL_CHOOSE" text="Let me choose who will be my marshal." />
+    <string id="CLANARMY_MARSHAL_TITLE" text="Choose Your Marshal" />
+    <string id="CLANARMY_MARSHAL_DESC" text="Select the companion who will lead the clan army." />
+    <string id="CLANARMY_MSG_MARSHAL_SET" text="{NAME} has been named your marshal - his party will lead the clan army." />
+    <string id="CLANARMY_MSG_MARSHAL_NONE" text="No companion of yours currently leads a party, so no marshal can be appointed." />
+    <string id="CLANARMY_MSG_UPKEEP_FREE" text="Army cohesion upkeep: free - the army is made only of your own clan's parties (cohesion restored to 100)." />
+
   </strings>
 </base>

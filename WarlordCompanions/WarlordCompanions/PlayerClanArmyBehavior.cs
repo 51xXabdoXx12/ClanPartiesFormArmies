@@ -154,6 +154,7 @@ namespace ClanArmiesDeployed
             store.SyncData("pca_awaitingManualTargets", ref _awaitingManualTargets);
             store.SyncData("pca_manualTargetingStartHours", ref _manualTargetingStartHours);
             store.SyncData("pca_noDisbandUntilHours", ref _noDisbandUntilHours);
+            store.SyncData("pca_marshalHero", ref _marshalHero);
 
 
             if (!store.IsSaving && _clanArmy == null)
@@ -228,24 +229,32 @@ namespace ClanArmiesDeployed
         }
 
         // Returns the closest friendly coastal town/castle with a port, or null.
-        private Settlement GetNearestFriendlyPort(IFaction warFaction, MobileParty leader)
+                private Settlement GetNearestFriendlyPort(IFaction warFaction, MobileParty leader)
         {
             bool inEnemy = IsInEnemyTerritory(leader, warFaction);
 
-            return Settlement.All
-                .Where(s => s != null
-                    && s.HasPort
-                    && !s.IsHideout
-                    && s.MapFaction != null
-                    && (inEnemy
-                        // داخل أرض العدو: القرى فقط (أي فصيل)، ولا مدن عدو
-                        ? (s.IsVillage
-                            || (s.IsTown && !FactionManager.IsAtWarAgainstFaction(warFaction, s.MapFaction)))
-                        // خارج أرض العدو: مدن وقرى الصديق والمحايد
-                        : ((s.IsTown || s.IsVillage)
-                            && !FactionManager.IsAtWarAgainstFaction(warFaction, s.MapFaction))))
+            Func<Settlement, bool> validPort = s => s != null
+                && s.HasPort
+                && !s.IsHideout
+                && s.MapFaction != null
+                && (inEnemy
+                    // داخل أرض العدو: القرى فقط (أي فصيل)، ولا مدن عدو
+                    ? (s.IsVillage
+                        || (s.IsTown && !FactionManager.IsAtWarAgainstFaction(warFaction, s.MapFaction)))
+                    // خارج أرض العدو: مدن وقرى الصديق والمحايد
+                    : ((s.IsTown || s.IsVillage)
+                        && !FactionManager.IsAtWarAgainstFaction(warFaction, s.MapFaction)));
+
+            // Stick with the port already chosen for this trip while it stays valid —
+            // recomputing the "nearest" every tick made the army hop between ports
+            // mid-route (enter a port, immediately ride out to another one).
+            if (_committedPort != null && validPort(_committedPort)) return _committedPort;
+
+            var port = Settlement.All.Where(validPort)
                 .OrderBy(s => s.Position.DistanceSquared(leader.Position))
                 .FirstOrDefault();
+            _committedPort = port;
+            return port;
         }
         private bool IsInEnemyTerritory(MobileParty leader, IFaction warFaction)
         {
@@ -1094,6 +1103,17 @@ namespace ClanArmiesDeployed
         {
             return (p != null && p.IsCurrentlyAtSea) ? MobileParty.NavigationType.Naval : MobileParty.NavigationType.Default;
         }
+
+        // ── Siege target committed by section 4: kept while still valid so the army ──
+        // does not flip-flop between fiefs when validity/scores change day to day.
+        private Settlement _committedSiegeTarget = null;
+        // Port chosen for the current naval trip — shared by every port helper so the
+        // army never hops between different ports mid-route.
+        private Settlement _committedPort = null;
+        // Player-appointed marshal (Marshal system mode) — his party leads the army.
+        private Hero _marshalHero = null;
+        // Single instance for the marshal conversation (registered by SubModule).
+        public static PlayerClanArmyBehavior Instance { get; set; }
 
         private readonly List<MobileParty> _cachedEnemyParties = new List<MobileParty>();
         private readonly List<Settlement> _cachedEnemySettlements = new List<Settlement>();
@@ -1963,11 +1983,11 @@ namespace ClanArmiesDeployed
                     var siegeTarget = nearbyFriendlySiege.BesiegerCamp?.SiegeEvent?.BesiegedSettlement;
                     if (siegeTarget != null && CanSafelyJoinSiege(siegeTarget, nearbyFriendlySiege, armyScore, warFaction))
                     {
-                        if (GetNavType(leaderParty) == MobileParty.NavigationType.Naval
+                        var joinNav = GetNavTypeFor(leaderParty, siegeTarget, warFaction);
+                        if (joinNav == MobileParty.NavigationType.Naval
                             && !EnsureAtPortBeforeSailing(leaderParty, warFaction)) return;
 
-                        OrderBesiege(
-                            leaderParty, siegeTarget, GetNavType(leaderParty), true);
+                        OrderBesiege(leaderParty, siegeTarget, joinNav, true);
                         return;
                     }
                 }
@@ -2025,25 +2045,39 @@ namespace ClanArmiesDeployed
                 // ── 4. BESIEGE NEAREST WEAK ENEMY SETTLEMENT ─────────────────────────────
                 if (!isSoloLeader)
                 {
-                    var nearestEnemySettlement = allSettlements
-                        .Where(s => s != null &&
-                            s.IsFortification &&
-                            s.IsHideout == false &&
-                            s.MapFaction != null &&
-                            FactionManager.IsAtWarAgainstFaction(warFaction, s.MapFaction) &&
-                            !s.IsUnderSiege &&
-                            armyScore >= SettlementStrength(s) * Settings.SiegeStrengthRatio)
-                        .OrderByDescending(s => GetSettlementValueScore(s, leaderParty, warFaction))
-                        .FirstOrDefault();
+                    Func<Settlement, bool> validSiegeTarget = s => s != null &&
+                        s.IsFortification &&
+                        s.IsHideout == false &&
+                        s.MapFaction != null &&
+                        FactionManager.IsAtWarAgainstFaction(warFaction, s.MapFaction) &&
+                        !s.IsUnderSiege &&
+                        armyScore >= SettlementStrength(s) * Settings.SiegeStrengthRatio;
+
+                    // Keep the previously chosen target while it stays valid. Re-picking the
+                    // "best" fief every tick made the army flip-flop: validity changes day
+                    // to day (garrison, militia, someone else starting a siege), so the army
+                    // kept entering and leaving the same fief / turning back mid-route.
+                    Settlement nearestEnemySettlement = _committedSiegeTarget != null && validSiegeTarget(_committedSiegeTarget)
+                        ? _committedSiegeTarget
+                        : allSettlements.Where(validSiegeTarget)
+                            .OrderByDescending(s => GetSettlementValueScore(s, leaderParty, warFaction))
+                            .FirstOrDefault();
 
                     if (nearestEnemySettlement != null)
                     {
-                        if (GetNavType(leaderParty) == MobileParty.NavigationType.Naval
-    && !EnsureAtPortBeforeSailing(leaderParty, warFaction)) return;   // ← هنا
-                        OrderBesiege(
-                            leaderParty, nearestEnemySettlement, GetNavType(leaderParty), true);
+                        _committedSiegeTarget = nearestEnemySettlement;
+
+                        // Target-aware navigation (same as the manual-target path): decide
+                        // naval vs land from the TARGET, not from whether we are at sea —
+                        // ordering a land path toward a fief across water made the army
+                        // wander along the coast and turn back to town.
+                        var navType = GetNavTypeFor(leaderParty, nearestEnemySettlement, warFaction);
+                        if (navType == MobileParty.NavigationType.Naval
+                            && !EnsureAtPortBeforeSailing(leaderParty, warFaction)) return;
+                        OrderBesiege(leaderParty, nearestEnemySettlement, navType, true);
                         return;
                     }
+                    _committedSiegeTarget = null;
                 }
 
                 // ── 4.4 ضعيف جداً للحصار → راحة وعلاج، أو تفكيك لو الراحة ما نفعت ──
@@ -2105,10 +2139,11 @@ namespace ClanArmiesDeployed
 
                 if (friendlyBesiegingArmy != null)
                 {
-                    if (GetNavType(leaderParty) == MobileParty.NavigationType.Naval
-    && !EnsureAtPortBeforeSailing(leaderParty, warFaction)) return;   // ← هنا
                     var siegeTarget = friendlyBesiegingArmy.LeaderParty.BesiegerCamp.SiegeEvent.BesiegedSettlement;
-                    OrderBesiege(leaderParty, siegeTarget, GetNavType(leaderParty), true);
+                    var supportNav = GetNavTypeFor(leaderParty, siegeTarget, warFaction);
+                    if (supportNav == MobileParty.NavigationType.Naval
+                        && !EnsureAtPortBeforeSailing(leaderParty, warFaction)) return;
+                    OrderBesiege(leaderParty, siegeTarget, supportNav, true);
                     return;
                 }
 
@@ -2744,7 +2779,7 @@ namespace ClanArmiesDeployed
 
 
 
-                var leaderHero = playerClan.Heroes
+                var eligibleLeaders = playerClan.Heroes
                     .Where(h => h != Hero.MainHero && h.IsAlive && h.PartyBelongedTo != null
                         && h.PartyBelongedTo.IsActive && !h.PartyBelongedTo.IsMainParty
                         && h.PartyBelongedTo.IsLordParty
@@ -2753,8 +2788,16 @@ namespace ClanArmiesDeployed
                         && h.PartyBelongedTo.MapFaction == kingdom
                         && !kingdom.Armies.Any(a => a != null && a.LeaderParty != null && a.Parties.Contains(h.PartyBelongedTo))
                         && IsPartyFromPlayerClan(h.PartyBelongedTo))
-                    .OrderByDescending(h => h.PartyBelongedTo.MemberRoster.TotalManCount)
-                    .FirstOrDefault();
+                    .ToList();
+
+                // Marshal system: the player-appointed companion leads the army when he
+                // is eligible; otherwise the strongest clan party leads (auto mode).
+                var leaderHero = Settings.MarshalSystemEnabled && _marshalHero != null
+                    && eligibleLeaders.Contains(_marshalHero)
+                    ? _marshalHero
+                    : eligibleLeaders
+                        .OrderByDescending(h => h.PartyBelongedTo.MemberRoster.TotalManCount)
+                        .FirstOrDefault();
 
                 if (leaderHero == null)
                 {
@@ -2820,7 +2863,11 @@ namespace ClanArmiesDeployed
                 var inviteCosts = new Dictionary<MobileParty, float>();
                 foreach (var p in candidateParties)
                 {
-                    inviteCosts[p] = MBRandom.RandomInt(8, 20) * Settings.InfluenceCostMultiplier;
+                    // Own-clan invites are free — summoning your own clan's parties
+                    // never spends influence.
+                    inviteCosts[p] = p.Clan == Clan.PlayerClan
+                        ? 0f
+                        : MBRandom.RandomInt(8, 20) * Settings.InfluenceCostMultiplier;
                 }
                 float totalInviteCost = inviteCosts.Values.Sum();
 
@@ -3191,6 +3238,7 @@ namespace ClanArmiesDeployed
                     float cost;
                     if (!inviteCosts.TryGetValue(party, out cost))
                         cost = MBRandom.RandomInt(8, 20) * Settings.InfluenceCostMultiplier;
+                    if (party.Clan == Clan.PlayerClan) cost = 0f;   // own-clan invites are free
 
                     if (playerClan.Influence < cost) { skipped++; continue; }   // continue وليس break
 
@@ -3259,6 +3307,20 @@ namespace ClanArmiesDeployed
 
                 var playerClan = Clan.PlayerClan;
                 if (playerClan == null) return;
+
+                // Clan-only army (every party belongs to the player's own clan):
+                // restoring cohesion costs no influence at all.
+                bool clanOnlyArmy = true;
+                foreach (var member in _clanArmy.Parties)
+                {
+                    if (member == null || member.Clan != Clan.PlayerClan) { clanOnlyArmy = false; break; }
+                }
+                if (clanOnlyArmy)
+                {
+                    _clanArmy.Cohesion = 100f;
+                    ShowModMessage(new TextObject("{=CLANARMY_MSG_UPKEEP_FREE}Army cohesion upkeep: free — the army is made only of your own clan's parties (cohesion restored to 100)."));
+                    return;
+                }
 
                 int fullCost = Math.Max(1, (int)Math.Round(MBRandom.RandomInt(15, 50) * Settings.InfluenceCostMultiplier));     // 15–49 inclusive — full restore to 100
                 int partialCost = Math.Max(1, (int)Math.Round(MBRandom.RandomInt(10, 20) * Settings.InfluenceCostMultiplier));   // 10–19 inclusive — partial restore to 75
@@ -3356,22 +3418,36 @@ namespace ClanArmiesDeployed
 
             // داخل ميناء (مدينة أو قرية): ينطلق من هنا، ولا يحتاج للذهاب لميناء آخر
             if (leader.CurrentSettlement != null && leader.CurrentSettlement.HasPort) return false;
-            // أفضل ميناء: أقل مجموع للطريق (القائد -> الميناء -> الهدف)
+            // Stick with the port already chosen for this trip while it stays valid —
+            // recomputing the "best" mid-route made the army reverse toward another
+            // port (sail out, suddenly turn back to a town).
             Settlement bestPort = null;
             float bestSeaDistance = float.MaxValue;
 
-            foreach (var s in Settlement.All)
+            if (_committedPort != null && _committedPort.HasPort
+                && (_committedPort.IsTown || _committedPort.IsVillage)
+                && _committedPort.MapFaction != null
+                && !FactionManager.IsAtWarAgainstFaction(warFaction, _committedPort.MapFaction))
             {
-                if (s == null || !s.HasPort) continue;
-                if (!(s.IsTown || s.IsVillage)) continue; // القلعة لا تُعتبر ميناءً
-                if (s.MapFaction == null || FactionManager.IsAtWarAgainstFaction(warFaction, s.MapFaction)) continue;
+                bestPort = _committedPort;
+            }
 
-                float seaDistance = leader.Position.Distance(s.Position) + s.Position.Distance(target.Position);
-                if (seaDistance < bestSeaDistance)
+            if (bestPort == null)
+            {
+                foreach (var s in Settlement.All)
                 {
-                    bestSeaDistance = seaDistance;
-                    bestPort = s;
+                    if (s == null || !s.HasPort) continue;
+                    if (!(s.IsTown || s.IsVillage)) continue; // القلعة لا تُعتبر ميناءً
+                    if (s.MapFaction == null || FactionManager.IsAtWarAgainstFaction(warFaction, s.MapFaction)) continue;
+
+                    float seaDistance = leader.Position.Distance(s.Position) + s.Position.Distance(target.Position);
+                    if (seaDistance < bestSeaDistance)
+                    {
+                        bestSeaDistance = seaDistance;
+                        bestPort = s;
+                    }
                 }
+                _committedPort = bestPort;
             }
 
             if (bestPort == null) return false;
@@ -3445,6 +3521,107 @@ namespace ClanArmiesDeployed
             }
 
             return membersReady && leader.Ships != null && leader.Ships.Count > 0;
+        }
+
+        // ═════════════ MARSHAL SYSTEM (optional MCM mode) ═════════════
+        // In "Marshal system" mode the player talks to the elder notable of his own
+        // town and appoints one of his companions as marshal; the marshal's party
+        // then leads the mod's army. In auto mode (default) this conversation never
+        // appears.
+        public static void AddMarshalDialogs(CampaignGameStarter starter)
+        {
+            starter.AddDialogLine("clanarmy_marshal_offer", "start", "clanarmy_marshal_menu",
+                "{=CLANARMY_MARSHAL_OFFER}I wish to name one of my companions as my marshal.",
+                () => CanOfferMarshalTalk(), null, 100);
+
+            starter.AddPlayerLine("clanarmy_marshal_choose", "clanarmy_marshal_menu", "close_window",
+                "{=CLANARMY_MARSHAL_CHOOSE}Let me choose who will be my marshal.",
+                () => CanOfferMarshalTalk(),
+                () =>
+                {
+                    try { Campaign.Current.ConversationManager.EndConversation(); }
+                    catch { }
+                    Instance?.ShowMarshalPicker();
+                }, 100);
+        }
+
+        private static bool CanOfferMarshalTalk()
+        {
+            try
+            {
+                if (!ClanPartiesFormArmySettings.Instance.MarshalSystemEnabled) return false;
+                if (Instance == null) return false;
+
+                // Only the elder notable standing in one of YOUR towns.
+                var notable = Hero.OneToOneConversationHero;
+                if (notable == null || notable.Occupation != Occupation.Notable) return false;
+
+                var town = MobileParty.MainParty?.CurrentSettlement;
+                if (town == null || !town.IsTown || town.OwnerClan != Clan.PlayerClan) return false;
+
+                // At least one companion currently leads a party of the player's clan.
+                return Instance.GetMarshalCandidates().Count > 0;
+            }
+            catch { return false; }
+        }
+
+        public List<Hero> GetMarshalCandidates()
+        {
+            var list = new List<Hero>();
+            try
+            {
+                foreach (var h in Clan.PlayerClan.Heroes)
+                {
+                    if (h == null || !h.IsAlive || !h.IsPlayerCompanion) continue;
+                    var party = h.PartyBelongedTo;
+                    if (party == null || !party.IsActive || !party.IsLordParty) continue;
+                    if (party.Clan != Clan.PlayerClan) continue;
+                    if (party.Army != null) continue;   // already serving in an army
+                    list.Add(h);
+                }
+            }
+            catch (Exception e) { ModLogger.LogError("GetMarshalCandidates", e); }
+            return list;
+        }
+
+        private void ShowMarshalPicker()
+        {
+            try
+            {
+                var candidates = GetMarshalCandidates();
+                if (candidates.Count == 0)
+                {
+                    ShowModMessage(new TextObject("{=CLANARMY_MSG_MARSHAL_NONE}No companion of yours currently leads a party, so no marshal can be appointed."));
+                    return;
+                }
+
+                var elements = candidates.Select(h => new InquiryElement(
+                    h,
+                    h.Name.ToString() + "  —  " + (h.PartyBelongedTo?.MemberRoster.TotalManCount ?? 0) + " troops",
+                    null)).ToList();
+
+                MBInformationManager.ShowMultiSelectionInquiry(new MultiSelectionInquiryData(
+                    new TextObject("{=CLANARMY_MARSHAL_TITLE}Choose Your Marshal").ToString(),
+                    new TextObject("{=CLANARMY_MARSHAL_DESC}Select the companion who will lead the clan army.").ToString(),
+                    elements,
+                    true, 1, 1,
+                    new TextObject("{=CLANARMY_BTN_CONFIRM}Confirm").ToString(),
+                    new TextObject("{=CLANARMY_BTN_CANCEL}Cancel").ToString(),
+                    selected =>
+                    {
+                        try
+                        {
+                            var hero = selected?.Select(e => e.Identifier as Hero).FirstOrDefault(h => h != null);
+                            if (hero == null) return;
+                            _marshalHero = hero;
+                            ShowModMessage(new TextObject("{=CLANARMY_MSG_MARSHAL_SET}{NAME} has been named your marshal — his party will lead the clan army.")
+                                .SetTextVariable("NAME", hero.Name));
+                        }
+                        catch (Exception e) { ModLogger.LogError("ShowMarshalPicker_confirm", e); }
+                    },
+                    _ => { }));
+            }
+            catch (Exception e) { ModLogger.LogError("ShowMarshalPicker", e); }
         }
 
         // ══════════════ REST & RECOVER ══════════════
@@ -3623,6 +3800,8 @@ namespace ClanArmiesDeployed
             try
             {
                 ResetRestState();
+                _committedSiegeTarget = null;
+                _committedPort = null;
                 var playerClan = Clan.PlayerClan;
                 bool isAtWar = playerClan?.Kingdom != null &&
                     Kingdom.All.Any(k => k != playerClan.Kingdom && FactionManager.IsAtWarAgainstFaction(playerClan.Kingdom, k));
