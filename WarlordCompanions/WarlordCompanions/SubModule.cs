@@ -36,7 +36,7 @@ namespace ClanArmiesDeployed
 
                 // Marshal system conversation (only active when the MCM "Marshal
                 // system" option is enabled — the line's condition hides it in auto).
-                campaignGameStarter.AddDialogs(PlayerClanArmyBehavior.AddMarshalDialogs);
+                PlayerClanArmyBehavior.AddMarshalDialogs(campaignGameStarter);   // AddDialogs() does not exist in this game version
             }
         }
 
