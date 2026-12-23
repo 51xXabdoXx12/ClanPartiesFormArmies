@@ -3524,7 +3524,7 @@ namespace ClanArmiesDeployed
         }
 
         // ═════════════ MARSHAL SYSTEM (optional MCM mode) ═════════════
-        // In "Marshal system" mode the player talks to the elder notable of his own
+        // In "Marshal system" mode the player talks to the governor of his own
         // town and appoints one of his companions as marshal; the marshal's party
         // then leads the mod's army. In auto mode (default) this conversation never
         // appears.
@@ -3552,12 +3552,13 @@ namespace ClanArmiesDeployed
                 if (!ClanPartiesFormArmySettings.Instance.MarshalSystemEnabled) return false;
                 if (Instance == null) return false;
 
-                // Only the elder notable standing in one of YOUR towns.
-                var notable = Hero.OneToOneConversationHero;
-                if (notable == null || notable.Occupation != Occupation.RuralNotable) return false;
+                // The governor of the town you are standing in (your appointed governor).
+                var governor = Hero.OneToOneConversationHero;
+                if (governor == null) return false;
 
                 var town = MobileParty.MainParty?.CurrentSettlement;
                 if (town == null || !town.IsTown || town.OwnerClan != Clan.PlayerClan) return false;
+                if (town.Town == null || town.Town.Governor != governor) return false;
 
                 // At least one companion currently leads a party of the player's clan.
                 return Instance.GetMarshalCandidates().Count > 0;
