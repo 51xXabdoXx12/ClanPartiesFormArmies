@@ -2865,7 +2865,7 @@ namespace ClanArmiesDeployed
                 {
                     // Own-clan invites are free — summoning your own clan's parties
                     // never spends influence.
-                    inviteCosts[p] = p.Clan == Clan.PlayerClan
+                    inviteCosts[p] = p.LeaderHero?.Clan == Clan.PlayerClan
                         ? 0f
                         : MBRandom.RandomInt(8, 20) * Settings.InfluenceCostMultiplier;
                 }
@@ -3238,7 +3238,7 @@ namespace ClanArmiesDeployed
                     float cost;
                     if (!inviteCosts.TryGetValue(party, out cost))
                         cost = MBRandom.RandomInt(8, 20) * Settings.InfluenceCostMultiplier;
-                    if (party.Clan == Clan.PlayerClan) cost = 0f;   // own-clan invites are free
+                    if (party.LeaderHero?.Clan == Clan.PlayerClan) cost = 0f;   // own-clan invites are free
 
                     if (playerClan.Influence < cost) { skipped++; continue; }   // continue وليس break
 
@@ -3313,7 +3313,7 @@ namespace ClanArmiesDeployed
                 bool clanOnlyArmy = true;
                 foreach (var member in _clanArmy.Parties)
                 {
-                    if (member == null || member.Clan != Clan.PlayerClan) { clanOnlyArmy = false; break; }
+                    if (member == null || member.LeaderHero?.Clan != Clan.PlayerClan) { clanOnlyArmy = false; break; }
                 }
                 if (clanOnlyArmy)
                 {
@@ -3554,7 +3554,7 @@ namespace ClanArmiesDeployed
 
                 // Only the elder notable standing in one of YOUR towns.
                 var notable = Hero.OneToOneConversationHero;
-                if (notable == null || notable.Occupation != Occupation.Notable) return false;
+                if (notable == null || notable.Occupation != Occupation.RuralNotable) return false;
 
                 var town = MobileParty.MainParty?.CurrentSettlement;
                 if (town == null || !town.IsTown || town.OwnerClan != Clan.PlayerClan) return false;
@@ -3575,7 +3575,7 @@ namespace ClanArmiesDeployed
                     if (h == null || !h.IsAlive || !h.IsPlayerCompanion) continue;
                     var party = h.PartyBelongedTo;
                     if (party == null || !party.IsActive || !party.IsLordParty) continue;
-                    if (party.Clan != Clan.PlayerClan) continue;
+                    if (party.LeaderHero?.Clan != Clan.PlayerClan) continue;
                     if (party.Army != null) continue;   // already serving in an army
                     list.Add(h);
                 }
