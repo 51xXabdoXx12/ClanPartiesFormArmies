@@ -111,7 +111,7 @@
 
     <!-- ==================== Marshal system ==================== -->
     <string id="CLANARMY_MARSHAL_NAME" text="Marshal system" />
-    <string id="CLANARMY_MARSHAL_HINT" text="Default: disabled (auto mode - no conversation appears). If enabled, talk to the elder notable in one of your own towns and choose one of your companions to be your marshal: the marshal's party then leads the mod's army instead of the biggest clan party." />
+    <string id="CLANARMY_MARSHAL_HINT" text="Default: disabled (auto mode - no conversation appears). If enabled, talk to the governor of one of your own towns and choose one of your companions to be your marshal: the marshal's party then leads the mod's army instead of the biggest clan party." />
     <string id="CLANARMY_MARSHAL_OFFER" text="I wish to name one of my companions as my marshal." />
     <string id="CLANARMY_MARSHAL_CHOOSE" text="Let me choose who will be my marshal." />
     <string id="CLANARMY_MARSHAL_TITLE" text="Choose Your Marshal" />

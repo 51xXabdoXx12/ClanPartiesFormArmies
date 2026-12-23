@@ -48,7 +48,7 @@ game's ModSettings folder). Defaults match the mod's original behavior.
 | Minimum size to join | 50 | Only parties with at least this many troops are invited. |
 | Influence needed to form | 30 | Clan Influence required before the army can be formed. |
 | Maximum parties in the army | 35 | Hard cap on army size; the random size roll (usually 7–35 parties) is clamped to this. |
-| Marshal system | disabled | In Marshal mode, talk to the elder notable of your own town to appoint one of your companions as marshal — his party then leads the mod's army. In auto mode (default) no such conversation appears. |
+| Marshal system | disabled | In Marshal mode, talk to the governor of your own town to appoint one of your companions as marshal — his party then leads the mod's army. In auto mode (default) no such conversation appears. |
 
 ### Army Behavior
 
