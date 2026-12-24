@@ -3571,6 +3571,9 @@ namespace ClanArmiesDeployed
                     if (h == null || !h.IsAlive || !h.IsPlayerCompanion) continue;
                     var party = h.PartyBelongedTo;
                     if (party == null || !party.IsActive || !party.IsLordParty) continue;
+                    // Must LEAD his own party — a companion merely riding in the
+                    // player's own party (or another lord's) cannot lead the army.
+                    if (party.LeaderHero != h) continue;
                     if (party.LeaderHero?.Clan != Clan.PlayerClan) continue;
                     if (party.Army != null) continue;   // already serving in an army
                     list.Add(h);
